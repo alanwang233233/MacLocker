@@ -10,7 +10,7 @@ let package = Package(
         // 纯逻辑层：plist 解析、魔数探测、命令构建、挂载点规划
         .target(name: "MacLockerCore"),
         // Helper 共享层：XPC 消息、扇区读取、进程管理、网关
-        .target(name: "MacLockerHelperCore"),
+        .target(name: "MacLockerHelperCore", dependencies: ["MacLockerCore"]),
         // SwiftUI 主程序
         .executableTarget(
             name: "MacLockerApp",
@@ -22,7 +22,7 @@ let package = Package(
             dependencies: ["MacLockerCore", "MacLockerHelperCore"]
         ),
         .testTarget(name: "MacLockerCoreTests", dependencies: ["MacLockerCore"]),
-        .testTarget(name: "MacLockerHelperCoreTests", dependencies: ["MacLockerHelperCore"]),
+        .testTarget(name: "MacLockerHelperCoreTests", dependencies: ["MacLockerHelperCore", "MacLockerCore"]),
         .testTarget(name: "E2ETests", dependencies: ["MacLockerCore", "MacLockerHelperCore"]),
     ]
 )
