@@ -82,12 +82,13 @@ struct CandidateFilterTests {
         #expect(names(CandidateFilter.bitLockerCandidates(input)) == ["disk0s4"])
     }
 
-    @Test("排除 linux 前缀（带尾随空格）的类型")
+    @Test("排除 linux 前缀类型（含无尾随空格的裸 Linux）")
     func excludesLinuxPrefixTypes() {
         let input = [
             part("disk0s1", type: "Linux Filesystem"),
             part("disk0s2", type: "linux data"),
             part("disk0s3", type: "Windows_NTFS"),
+            part("disk0s4", type: "Linux"),
         ]
 
         #expect(names(CandidateFilter.bitLockerCandidates(input)) == ["disk0s3"])
@@ -124,13 +125,13 @@ struct CandidateFilterTests {
             .appendingPathComponent("Fixtures/diskutil_list_real.plist")
         let parts = try DiskUtilParser.parseListPlist(Data(contentsOf: url))
 
-        // EFI/apfs/apple_ 前缀/"linux " 前缀类型被排除；
-        // disk9s2 的类型 "Linux" 不含尾随空格，按规格前缀规则保留。
+        // EFI/apfs/apple_ 前缀/linux 前缀类型被排除；
+        // disk9s2 的类型 "Linux" 同属 linux 前缀，一并排除。
         let expected = [
             "disk0s3", "disk0s4",
             "disk2s1", "disk2s2", "disk2s3",
             "disk4s1", "disk4s2", "disk4s3",
-            "disk9s1", "disk9s2", "disk9s3", "disk9s4",
+            "disk9s1", "disk9s3", "disk9s4",
         ]
         #expect(names(CandidateFilter.bitLockerCandidates(parts)) == expected)
     }
