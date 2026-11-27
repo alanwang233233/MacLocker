@@ -55,9 +55,9 @@ struct HelperSelfTestE2ETests {
         return path
     }
 
-    private func runHelper(_ arguments: [String]) throws -> (stdout: String, code: Int32) {
+    private func runHelper(_ arguments: [String], at path: String) throws -> (stdout: String, code: Int32) {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: Self.helperBinaryPath ?? "/nonexistent")
+        process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -79,7 +79,7 @@ struct HelperSelfTestE2ETests {
         let image = try makeImage(withSignature: true)
         defer { try? FileManager.default.removeItem(atPath: image) }
 
-        let (stdout, code) = try runHelper(["--self-test", "probe", "--image", image])
+        let (stdout, code) = try runHelper(["--self-test", "probe", "--image", image], at: helper)
 
         #expect(code == 0)
         guard let json = try? JSONSerialization.jsonObject(
@@ -101,7 +101,7 @@ struct HelperSelfTestE2ETests {
         let image = try makeImage(withSignature: false)
         defer { try? FileManager.default.removeItem(atPath: image) }
 
-        let (stdout, code) = try runHelper(["--self-test", "probe", "--image", image])
+        let (stdout, code) = try runHelper(["--self-test", "probe", "--image", image], at: helper)
 
         #expect(code == 0)
         guard let json = try? JSONSerialization.jsonObject(
@@ -122,7 +122,7 @@ struct HelperSelfTestE2ETests {
         let missing = FileManager.default.temporaryDirectory
             .appendingPathComponent("no-such-\(UUID().uuidString).img").path
 
-        let (stdout, code) = try runHelper(["--self-test", "probe", "--image", missing])
+        let (stdout, code) = try runHelper(["--self-test", "probe", "--image", missing], at: helper)
 
         #expect(code == 1)
         #expect(stdout.contains("error"))
@@ -136,7 +136,7 @@ struct HelperSelfTestE2ETests {
             return
         }
 
-        let (stdout, code) = try runHelper(["--version"])
+        let (stdout, code) = try runHelper(["--version"], at: helper)
 
         #expect(code == 0)
         #expect(stdout.hasPrefix("MacLockerHelper "))
