@@ -1,0 +1,423 @@
+import Foundation
+import Testing
+import MacLockerCore
+@testable import MacLockerHelperCore
+
+/// T2.4：HelperConfiguration —— dislocker 路径/挂载根/代码签名 requirement。
+@Suite("HelperConfiguration", .serialized)
+struct HelperConfigurationTests {
+    @Test("production(): mountRoot 恒为 /Volumes，requirement 含 identifier 与 CN")
+    func productionMountRootAndRequirement() {
+        let config = HelperConfiguration.production()
+        #expect(config.mountRoot == "/Volumes")
+        #expect(config.connectionCodeRequirement.contains("com.alanwang.MacLocker"))
+        #expect(config.connectionCodeRequirement.contains("MacLocker Dev"))
+    }
+
+    @Test("production(): MACLOCKER_DISLOCKER_PATH 环境变量优先")
+    func productionDislockerPathFromEnvironment() {
+        setenv("MACLOCKER_DISLOCKER_PATH", "/usr/local/bin/dislocker-custom", 1)
+        defer { unsetenv("MACLOCKER_DISLOCKER_PATH") }
+        #expect(HelperConfiguration.production().dislockerPath == "/usr/local/bin/dislocker-custom")
+    }
+
+    @Test("production(): 无环境变量时回退主程序相对拼接路径")
+    func productionDislockerPathFallback() {
+        unsetenv("MACLOCKER_DISLOCKER_PATH")
+        let config = HelperConfiguration.production()
+        // 测试进程非 app bundle，拼接路径为相对当前可执行文件的
+        // ../../Resources/bin/dislocker；该路径不存在则原样保留返回。
+        #expect(config.dislockerPath.hasSuffix("Resources/bin/dislocker"))
+    }
+
+    @Test("production(): MACLOCKER_CODE_REQUIREMENT 可覆盖 requirement")
+    func productionCodeRequirementOverride() {
+        setenv("MACLOCKER_CODE_REQUIREMENT", "identifier \"test.only\"", 1)
+        defer { unsetenv("MACLOCKER_CODE_REQUIREMENT") }
+        #expect(HelperConfiguration.production().connectionCodeRequirement == "identifier \"test.only\"")
+    }
+}
+
+/// T2.4：HelperEngine —— Spawner/Observer 替身驱动（DislockerLauncher 为具体 struct，
+/// 经由其注入点 ProcessSpawner / MountPointObserving 打桩）。
+@Suite
+struct HelperEngineTests {
+    // MARK: - 替身
+
+    final class StubSectorReader: RawSectorReader {
+        let result: Result<Data, Error>
+        init(result: Result<Data, Error>) { self.result = result }
+        func readBootSector(path: String) throws -> Data { try result.get() }
+    }
+
+    /// 恒抛错的 Spawner → launcher.mount 返回 spawnFailed。
+    final class ThrowingSpawner: ProcessSpawner {
+        func spawn(spec: DislockerLaunchSpec) throws -> pid_t {
+            throw StubSpawnError()
+        }
+        func terminate(pid: pid_t) {}
+    }
+
+    struct StubSpawnError: Error {}
+
+    /// 记录型 Spawner：spawn 成功返回 4242，terminate 记录调用并可触发副作用。
+    final class RecordingSpawner: ProcessSpawner {
+        var onTerminate: ((pid_t) -> Void)?
+        private(set) var spawnCalls: [DislockerLaunchSpec] = []
+        private(set) var terminated: [pid_t] = []
+        func spawn(spec: DislockerLaunchSpec) throws -> pid_t {
+            spawnCalls.append(spec)
+            return 4242
+        }
+        func terminate(pid: pid_t) {
+            terminated.append(pid)
+            onTerminate?(pid)
+        }
+    }
+
+    /// 可控就绪观测器：文件存在性由布尔状态决定，umount 记录调用。
+    final class StubObserver: MountPointObserving {
+        var filePresent: Bool
+        private(set) var umountCalls: [String] = []
+        init(filePresent: Bool) { self.filePresent = filePresent }
+        func containsDislockerFile(at mountPoint: String) -> Bool { filePresent }
+        func bestEffortUmount(_ mountPoint: String) { umountCalls.append(mountPoint) }
+    }
+
+    // MARK: - 夹具辅助
+
+    private func makeTempMountRoot() -> String {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("maclocker-engine-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.path
+    }
+
+    private func signedSector() -> Data {
+        var sector = Data(count: 512)
+        sector.replaceSubrange(3..<11, with: BitLockerProbe.signature.data(using: .utf8)!)
+        return sector
+    }
+
+    private func makeRequest(
+        devicePath: String = "/dev/disk9s1",
+        credentials: XPCCredentials = XPCCredentials(kind: .userPassword, secret: "pw"),
+        labelHint: String = "Backup",
+        bsdName: String = "disk9s1"
+    ) -> XPCMountRequest {
+        XPCMountRequest(
+            devicePath: devicePath, credentials: credentials, readOnly: true,
+            labelHint: labelHint, bsdName: bsdName)
+    }
+
+    /// 构造 engine + 注入的 registry（断言直接走同一实例）。
+    private func makeEngine(
+        mountRoot: String,
+        reader: RawSectorReader,
+        spawner: ProcessSpawner,
+        observer: MountPointObserving,
+        readinessTimeout: TimeInterval = 1
+    ) -> (HelperEngine, MountRegistry) {
+        let registry = MountRegistry()
+        let launcher = DislockerLauncher(
+            spawner: spawner, observer: observer,
+            pollInterval: 0.01, readinessTimeout: readinessTimeout)
+        let engine = HelperEngine(
+            configuration: HelperConfiguration(
+                dislockerPath: "/usr/bin/dislocker",
+                mountRoot: mountRoot,
+                connectionCodeRequirement: "identifier \"com.alanwang.MacLocker\""),
+            sectorReader: reader,
+            launcher: launcher,
+            registry: registry)
+        return (engine, registry)
+    }
+
+    // MARK: - probeDevices
+
+    @Test("probe：签名镜像 → true 且无 errorMessage")
+    func probeDetectsSignature() {
+        let reader = StubSectorReader(result: .success(signedSector()))
+        let (engine, _) = makeEngine(
+            mountRoot: "/Volumes", reader: reader,
+            spawner: ThrowingSpawner(), observer: StubObserver(filePresent: false))
+
+        var reply: XPCProbeResult?
+        engine.probeDevices(XPCProbeRequest(devicePaths: ["/dev/disk9s1"])) { reply = $0 }
+
+        let items = reply?.items ?? []
+        #expect(items.count == 1)
+        #expect(items.first?.devicePath == "/dev/disk9s1")
+        #expect(items.first?.hasBitLockerSignature == true)
+        #expect(items.first?.errorMessage == nil)
+    }
+
+    @Test("probe：读取失败 → false 且 errorMessage 非空")
+    func probeReadFailureReportsError() {
+        let reader = StubSectorReader(
+            result: .failure(SectorReadError.openFailed(path: "/dev/disk9s1")))
+        let (engine, _) = makeEngine(
+            mountRoot: "/Volumes", reader: reader,
+            spawner: ThrowingSpawner(), observer: StubObserver(filePresent: false))
+
+        var reply: XPCProbeResult?
+        engine.probeDevices(XPCProbeRequest(devicePaths: ["/dev/disk9s1"])) { reply = $0 }
+
+        let item = reply?.items.first
+        #expect(item?.hasBitLockerSignature == false)
+        #expect(item?.errorMessage?.isEmpty == false)
+    }
+
+    @Test("probe：混合多条目按请求顺序返回")
+    func probeMixedItemsInOrder() {
+        let reader = StubSectorReader(result: .success(Data(repeating: 0, count: 512)))
+        let (engine, _) = makeEngine(
+            mountRoot: "/Volumes", reader: reader,
+            spawner: ThrowingSpawner(), observer: StubObserver(filePresent: false))
+
+        var reply: XPCProbeResult?
+        engine.probeDevices(
+            XPCProbeRequest(devicePaths: ["/dev/disk1s1", "/dev/disk2s1", "/dev/disk3s1"])
+        ) { reply = $0 }
+
+        let devicePaths = reply?.items.map(\.devicePath) ?? []
+        #expect(devicePaths == ["/dev/disk1s1", "/dev/disk2s1", "/dev/disk3s1"])
+        #expect(reply?.items.allSatisfy { !$0.hasBitLockerSignature && $0.errorMessage == nil } == true)
+    }
+
+    // MARK: - mount
+
+    @Test("mount 成功：注册表新增记录，response 携带挂载点与 pid")
+    func mountSuccessRegistersRecord() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let (engine, registry) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: RecordingSpawner(), observer: StubObserver(filePresent: true))
+
+        var reply: XPCMountResponse?
+        engine.mount(makeRequest()) { reply = $0 }
+
+        #expect(reply?.ok == true)
+        #expect(reply?.mountPoint == "\(root)/MacLocker-Backup")
+        #expect(reply?.dislockerPID == 4242)
+        #expect(reply?.errorMessage == nil)
+
+        let record = registry.record(at: "\(root)/MacLocker-Backup")
+        #expect(record?.pid == 4242)
+        #expect(record?.readOnly == true)
+        #expect(record?.devicePath == "/dev/disk9s1")
+    }
+
+    @Test("mount：taken 冲突时 -2 后缀生效且两条记录并存")
+    func mountPlansUniquePathWhenTaken() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let (engine, registry) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: RecordingSpawner(), observer: StubObserver(filePresent: true))
+
+        var first: XPCMountResponse?
+        engine.mount(makeRequest()) { first = $0 }
+        var second: XPCMountResponse?
+        engine.mount(makeRequest()) { second = $0 }
+
+        #expect(first?.mountPoint == "\(root)/MacLocker-Backup")
+        #expect(second?.mountPoint == "\(root)/MacLocker-Backup-2")
+        #expect(second?.ok == true)
+        #expect(registry.records().count == 2)
+    }
+
+    @Test("mount spawnFailed：response 失败、挂载点目录已清理、注册表无记录")
+    func mountSpawnFailedCleansMountPoint() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let (engine, registry) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: ThrowingSpawner(), observer: StubObserver(filePresent: true))
+
+        var reply: XPCMountResponse?
+        engine.mount(makeRequest()) { reply = $0 }
+
+        #expect(reply?.ok == false)
+        #expect(reply?.mountPoint == nil)
+        #expect(reply?.dislockerPID == nil)
+        #expect(reply?.errorMessage?.contains("启动 dislocker 失败") == true)
+        #expect(FileManager.default.fileExists(atPath: "\(root)/MacLocker-Backup") == false)
+        #expect(registry.records().isEmpty)
+    }
+
+    @Test("mount readinessTimeout：终止孤儿进程、response 失败、挂载点目录已清理")
+    func mountReadinessTimeoutCleansMountPoint() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let spawner = RecordingSpawner()
+        let (engine, registry) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: spawner, observer: StubObserver(filePresent: false),
+            readinessTimeout: 0.05)
+
+        var reply: XPCMountResponse?
+        engine.mount(makeRequest()) { reply = $0 }
+
+        #expect(reply?.ok == false)
+        #expect(reply?.errorMessage?.contains("解密超时") == true)
+        #expect(FileManager.default.fileExists(atPath: "\(root)/MacLocker-Backup") == false)
+        #expect(registry.records().isEmpty)
+        // 超时后 engine 必须终止已 spawn 的孤儿 dislocker 进程（stub 返回 pid 4242）
+        #expect(spawner.terminated == [4242])
+    }
+
+    @Test("mount 目录创建失败（mountRoot 为文件）：失败 response")
+    func mountFailsWhenMountPointCannotBeCreated() throws {
+        // mountRoot 是一个普通文件 → createDirectory 必败
+        let fileRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("maclocker-file-root-\(UUID().uuidString)").path
+        try Data().write(to: URL(fileURLWithPath: fileRoot))
+        defer { try? FileManager.default.removeItem(atPath: fileRoot) }
+
+        let (engine, registry) = makeEngine(
+            mountRoot: fileRoot, reader: StubSectorReader(result: .success(Data())),
+            spawner: RecordingSpawner(), observer: StubObserver(filePresent: true))
+
+        var reply: XPCMountResponse?
+        engine.mount(makeRequest()) { reply = $0 }
+
+        #expect(reply?.ok == false)
+        #expect(reply?.mountPoint == nil)
+        #expect(reply?.errorMessage?.contains("无法创建挂载点") == true)
+        #expect(registry.records().isEmpty)
+    }
+
+    // MARK: - unmount
+
+    @Test("unmount：前缀校验失败 → 失败 response 且未动注册表")
+    func unmountRejectsForeignPath() {
+        let (engine, registry) = makeEngine(
+            mountRoot: "/Volumes", reader: StubSectorReader(result: .success(Data())),
+            spawner: RecordingSpawner(), observer: StubObserver(filePresent: true))
+
+        var reply: XPCMountResponse?
+        engine.unmount("/tmp/evil") { reply = $0 }
+
+        #expect(reply?.ok == false)
+        #expect(reply?.errorMessage == "非法挂载点路径")
+        #expect(registry.records().isEmpty)
+    }
+
+    @Test("unmount：未注册 → 失败 response 且不触碰 spawner")
+    func unmountRejectsUnregisteredPoint() {
+        let spawner = RecordingSpawner()
+        let (engine, _) = makeEngine(
+            mountRoot: "/Volumes", reader: StubSectorReader(result: .success(Data())),
+            spawner: spawner, observer: StubObserver(filePresent: true))
+
+        var reply: XPCMountResponse?
+        engine.unmount("/Volumes/MacLocker-nope") { reply = $0 }
+
+        #expect(reply?.ok == false)
+        #expect(reply?.errorMessage == "挂载点未注册")
+        #expect(spawner.terminated.isEmpty)
+    }
+
+    @Test("unmount 成功：spawner 收到 pid，注册表移除记录")
+    func unmountSuccessRemovesRecord() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        // 模拟 stub 收到 SIGTERM 后删除 dislocker-file
+        let observer = StubObserver(filePresent: true)
+        let spawner = RecordingSpawner()
+        spawner.onTerminate = { _ in observer.filePresent = false }
+        let (engine, registry) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: spawner, observer: observer)
+        engine.mount(makeRequest()) { _ in }
+        #expect(registry.records().count == 1)
+
+        var reply: XPCMountResponse?
+        engine.unmount("\(root)/MacLocker-Backup") { reply = $0 }
+
+        #expect(reply?.ok == true)
+        #expect(reply?.errorMessage == nil)
+        #expect(spawner.terminated == [4242])
+        #expect(observer.umountCalls == ["\(root)/MacLocker-Backup"])
+        #expect(registry.record(at: "\(root)/MacLocker-Backup") == nil)
+    }
+
+    @Test("unmount：进程终止失败 → 失败 response 且记录保留")
+    func unmountProcessKillFailedKeepsRecord() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let spawner = RecordingSpawner()
+        let (engine, registry) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: spawner, observer: StubObserver(filePresent: true),
+            readinessTimeout: 0.05)
+        engine.mount(makeRequest()) { _ in }
+
+        var reply: XPCMountResponse?
+        engine.unmount("\(root)/MacLocker-Backup") { reply = $0 }
+
+        #expect(reply?.ok == false)
+        #expect(reply?.errorMessage == "终止解密进程失败")
+        #expect(registry.record(at: "\(root)/MacLocker-Backup") != nil)
+    }
+
+    // MARK: - activeMounts / helperVersion
+
+    @Test("activeMounts：顺序保持且字段映射正确")
+    func activeMountsPreservesOrder() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let (engine, _) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: RecordingSpawner(), observer: StubObserver(filePresent: true))
+        engine.mount(makeRequest()) { _ in }
+        engine.mount(
+            makeRequest(devicePath: "/dev/disk8s1", labelHint: "RO", bsdName: "disk8s1")
+        ) { _ in }
+
+        var reply: NSArray?
+        engine.activeMounts { reply = $0 }
+        let statuses = reply as? [XPCMountStatus] ?? []
+
+        #expect(statuses.count == 2)
+        #expect(statuses[0].mountPoint == "\(root)/MacLocker-Backup")
+        #expect(statuses[0].devicePath == "/dev/disk9s1")
+        #expect(statuses[0].pid == 4242)
+        #expect(statuses[0].readOnly == true)
+        #expect(statuses[1].mountPoint == "\(root)/MacLocker-RO")
+        #expect(statuses[1].devicePath == "/dev/disk8s1")
+    }
+
+    @Test("helperVersion 返回 CoreInfo.version")
+    func helperVersionMatchesCore() {
+        let (engine, _) = makeEngine(
+            mountRoot: "/Volumes", reader: StubSectorReader(result: .success(Data())),
+            spawner: RecordingSpawner(), observer: StubObserver(filePresent: true))
+        var reply: String?
+        engine.helperVersion { reply = $0 }
+        #expect(reply == CoreInfo.version)
+    }
+
+    // MARK: - 密码卫生
+
+    @Test("mount：密码只进 environment，spec 的 argv 不含凭据明文")
+    func mountKeepsSecretOutOfArgv() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let sentinel = "TOP-SECRET-PW-99"
+        let spawner = RecordingSpawner()
+        let (engine, _) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: spawner, observer: StubObserver(filePresent: true))
+
+        engine.mount(
+            makeRequest(credentials: XPCCredentials(kind: .userPassword, secret: sentinel))
+        ) { _ in }
+
+        let spec = spawner.spawnCalls.first
+        #expect(spec?.environment["DISLOCKER_PASSWORD"] == sentinel)
+        #expect(spec?.argv.contains(sentinel) == false)
+    }
+}
