@@ -12,7 +12,7 @@ public enum CandidateFilter {
             if hint.hasPrefix("apple_") { return false }
             if hint == "apfs" || hint == "efi" { return false }
             if hint.contains("recovery") || hint.contains("swap") { return false }
-            if hint.hasPrefix("linux ") { return false }
+            if hint.hasPrefix("linux") { return false }
             return true
         }
     }
