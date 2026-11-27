@@ -112,7 +112,7 @@ struct NTFSConvenienceMounterTests {
         #expect {
             try mounter.mountNTFS(dislockerFilePath: file.path)
         } throws: { error in
-            error == HdiutilAttachError.hdiutilFailed(exitCode: 91)
+            (error as? HdiutilAttachError) == HdiutilAttachError.hdiutilFailed(exitCode: 91)
         }
         #expect(runner.calls == [file.path])
 
