@@ -1,0 +1,202 @@
+# MacLocker CI —— test / dislocker / app / release
+#
+# badge: [CI](https://github.com/alanwang233233/MacLocker/actions/workflows/ci.yml/badge.svg)
+# （README T6.1 引用此徽章）
+#
+# runner 选择理由：macos-15 = Apple Silicon (ARM64) + Xcode 16.x，
+# 自带 Swift Testing 运行时，与本项目测试框架匹配；swift build/test 无需 root。
+# Intel 用户在本机构建（见 docs/BUILD.md）。
+#
+# 各 job 职责：
+#   test      —— swift build + swift test（Swift Testing，含进程级 E2E，无 root 依赖）
+#   dislocker —— 构建 dislocker（含 ctest + otool 白名单终验），上传 build/dist/
+#   app       —— 自签证书签名打包 MacLocker.app → zip，信任失败自动回退 ad-hoc
+#   release   —— 仅 tag v* 触发：gh release create 上传 zip
+#
+# 注意：CI 中不调用 scripts/sign_setup.sh（其含 90s GUI 等待逻辑），
+#       证书相关步骤在本文件内联等效命令。
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MBEDTLS_VERSION: '3.6.7'
+  CERT_CN: 'MacLocker Dev'
+
+jobs:
+  # -----------------------------------------------------------
+  # Job 1: test —— SwiftPM 构建与测试
+  # -----------------------------------------------------------
+  test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: swift build
+        run: swift build 2>&1
+
+      - name: swift test
+        # CI 干净环境不需要 --disable-sandbox（那是本机沙箱嵌套问题）；
+        # set -o pipefail 保证失败时完整输出被 GitHub Actions 捕获展示。
+        run: |
+          set -o pipefail
+          swift test 2>&1
+
+  # -----------------------------------------------------------
+  # Job 2: dislocker —— 依赖构建（静态 mbedtls + dislocker + ctest + 终验）
+  # -----------------------------------------------------------
+  dislocker:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Cache mbedtls tarball
+        uses: actions/cache@v4
+        with:
+          path: Vendor/mbedtls/*.tar.bz2
+          key: mbedtls-${{ env.MBEDTLS_VERSION }}
+
+      - name: Install macFUSE (fallback to fuse-t)
+        id: fuse
+        run: |
+          if brew install --cask macfuse; then
+            echo "FUSE_PROVIDER=macfuse" >> "$GITHUB_ENV"
+            echo "FUSE provider: macfuse cask"
+          else
+            echo "::warning::macfuse cask install failed, falling back to fuse-t"
+            brew install fuse-t
+            echo "FUSE_PROVIDER=fuse-t" >> "$GITHUB_ENV"
+            echo "FUSE provider: fuse-t"
+          fi
+
+      - name: Build dislocker (includes ctest + otool final verification)
+        env:
+          MBEDTLS_VERSION: ${{ env.MBEDTLS_VERSION }}
+        run: scripts/build_dislocker.sh
+
+      - name: Upload dislocker artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dislocker-dist-arm64
+          path: build/dist/
+
+  # -----------------------------------------------------------
+  # Job 3: app —— 自签证书 + 打包 MacLocker.app
+  #（app job 不需要 macFUSE：swift build 与 make_app.sh 均不依赖）
+  # -----------------------------------------------------------
+  app:
+    needs: [test, dislocker]
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download dislocker artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dislocker-dist-arm64
+          path: build/dist
+
+      - name: Restore executable bits on downloaded artifacts
+        # download-artifact 不保留文件权限，dislocker 需要可执行位
+        run: chmod +x build/dist/dislocker
+
+      - name: Generate self-signed code signing certificate
+        id: cert
+        continue-on-error: true   # 任何失败都走后续 ad-hoc 回退
+        env:
+          CERT_DIR: ${{ runner.temp }}/maclocker-cert
+        run: |
+          mkdir -p "$CERT_DIR"
+          openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
+            -keyout "$CERT_DIR/MacLockerDev.key.pem" \
+            -out "$CERT_DIR/MacLockerDev.cert.pem" \
+            -subj "/CN=${CERT_CN}/O=MacLocker" \
+            -addext "keyUsage=digitalSignature" \
+            -addext "extendedKeyUsage=codeSigning" \
+            -addext "basicConstraints=CA:FALSE"
+
+          # p12 导出：优先 legacy 格式（macOS security import 兼容），
+          # 失败则用 LibreSSL 3DES/SHA1 参数（与 scripts/sign_setup.sh 同款）
+          openssl pkcs12 -export -legacy \
+            -inkey "$CERT_DIR/MacLockerDev.key.pem" \
+            -in "$CERT_DIR/MacLockerDev.cert.pem" \
+            -out "$CERT_DIR/MacLockerDev.p12" \
+            -passout pass: \
+          || openssl pkcs12 -export \
+            -inkey "$CERT_DIR/MacLockerDev.key.pem" \
+            -in "$CERT_DIR/MacLockerDev.cert.pem" \
+            -out "$CERT_DIR/MacLockerDev.p12" \
+            -passout pass: \
+            -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1
+
+          security import "$CERT_DIR/MacLockerDev.p12" \
+            -k ~/Library/Keychains/login.keychain-db \
+            -P "" -T /usr/bin/codesign
+
+          # runner 免密 sudo；-d 写管理员域（System keychain），headless 可行
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign \
+            -k /Library/Keychains/System.keychain "$CERT_DIR/MacLockerDev.cert.pem"
+
+      - name: Detect signing identity (fallback to ad-hoc)
+        id: identity
+        run: |
+          if security find-identity -v -p codesigning | grep -q "$CERT_CN"; then
+            echo "identity found: $CERT_CN"
+            security find-identity -v -p codesigning | grep "$CERT_CN"
+            echo "identity=$CERT_CN" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::codesigning identity \"$CERT_CN\" not found, falling back to ad-hoc signing"
+            echo "identity=-" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and sign MacLocker.app
+        run: scripts/make_app.sh --identity "${{ steps.identity.outputs.identity }}"
+
+      - name: Upload app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MacLocker-app
+          path: build/MacLocker-0.1.0.zip
+
+  # -----------------------------------------------------------
+  # Job 4: release —— 仅 tag v* 触发
+  # -----------------------------------------------------------
+  release:
+    needs: [app]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download app artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: MacLocker-app
+          path: build
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "build/MacLocker-0.1.0.zip" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
