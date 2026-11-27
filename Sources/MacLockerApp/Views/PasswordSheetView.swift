@@ -14,7 +14,13 @@ struct PasswordSheetView: View {
 
     init(device: BitLockerDevice) {
         self.device = device
-        _flow = StateObject(wrappedValue: DecryptFlowModel(gateway: AppEnvironment.shared.gateway))
+        _flow = StateObject(wrappedValue: {
+            let model = DecryptFlowModel(gateway: AppEnvironment.shared.gateway)
+            model.onMountFailure = { [operationLog = AppEnvironment.shared.operationLog] message in
+                operationLog.append("mount fail: \(message)")
+            }
+            return model
+        }())
     }
 
     var body: some View {

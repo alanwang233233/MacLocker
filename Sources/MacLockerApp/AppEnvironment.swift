@@ -30,6 +30,8 @@ final class AppEnvironment: ObservableObject {
     let coordinator: NewDiskCoordinator
     let ntfsMounter: NTFSConvenienceMounter
     let listModel: DeviceListModel
+    /// 操作日志（~/Library/Logs/MacLocker/operations.log）——QA 排查挂载失败线索。
+    let operationLog: OperationLog
 
     // MARK: 应用状态（驱动 UI）
 
@@ -44,6 +46,9 @@ final class AppEnvironment: ObservableObject {
     @Published var isRegisteringHelper = false
 
     private init() {
+        operationLog = OperationLog(
+            directory: NSHomeDirectory() + "/Library/Logs/MacLocker")
+
         let registrationChecker = SMAppServiceRegistrationChecker()
         dependencyChecker = DependencyChecker.production(
             helperRegistered: { [registrationChecker] in registrationChecker.isRegistered() })
@@ -52,7 +57,8 @@ final class AppEnvironment: ObservableObject {
             shell: OsascriptShellExecutor(),
             mountRoot: "/Volumes",
             dislockerPath: Bundle.main.resourceURL?
-                .appendingPathComponent("bin/dislocker").path ?? "bin/dislocker")
+                .appendingPathComponent("bin/dislocker").path ?? "bin/dislocker",
+            logDirectory: NSHomeDirectory() + "/Library/Logs/MacLocker")
         gateway = GatewayFactory.auto(
             registrationChecker: registrationChecker,
             connectionFactory: { NSXPCConnectionFactory().make() },
@@ -110,8 +116,10 @@ final class AppEnvironment: ObservableObject {
         switch result {
         case .success:
             helperRegistrationMessage = "特权助手已启用"
+            operationLog.append("helper register ok")
         case .failure(let error):
             helperRegistrationMessage = "启用失败：\(error.localizedDescription)"
+            operationLog.append("helper register fail: \(error.localizedDescription)")
         }
         isRegisteringHelper = false
         refreshDependencies()
@@ -122,12 +130,16 @@ final class AppEnvironment: ObservableObject {
     /// 刷新设备列表。
     func refreshDevices() async {
         await listModel.refresh()
+        operationLog.append("scan devices=\(listModel.devices.count)")
     }
 
     /// 断开已挂载的设备（unmount 后刷新列表）。
     func unmount(_ device: BitLockerDevice) async {
         guard case .alreadyMounted(let mountPoint) = device.state else { return }
         let outcome = await gateway.unmount(mountPoint: mountPoint)
+        operationLog.append(
+            "unmount mountPoint=\(mountPoint) ok=\(outcome.ok)"
+            + (outcome.ok ? "" : " error=\(outcome.errorMessage ?? "未知")"))
         if !outcome.ok {
             ntfsMountMessage = outcome.errorMessage ?? "卸载失败"
         }
@@ -139,6 +151,11 @@ final class AppEnvironment: ObservableObject {
         NSWorkspace.shared.open(URL(fileURLWithPath: mountPoint))
     }
 
+    /// 在 Finder 中打开日志文件夹（不存在时先创建）。
+    func openLogFolder() {
+        NSWorkspace.shared.open(operationLog.ensureDirectoryAndURL())
+    }
+
     /// 手动尝试挂载 NTFS（已挂载设备行上的「挂载 NTFS」按钮）。
     func mountNTFS(at mountPoint: String) {
         let dislockerFile = (mountPoint as NSString).appendingPathComponent("dislocker-file")
@@ -147,15 +164,19 @@ final class AppEnvironment: ObservableObject {
             ntfsMountMessage = paths.isEmpty
                 ? "未挂出 NTFS 卷（可能未安装 NTFS 驱动）"
                 : "已挂载 NTFS：\(paths.joined(separator: "、"))"
+            operationLog.append("mount ntfs mountPoint=\(mountPoint) ok=\(!paths.isEmpty)")
         } catch let error as HdiutilAttachError {
             ntfsMountMessage = Self.ntfsFailureMessage(error)
+            operationLog.append("mount ntfs fail mountPoint=\(mountPoint): \(Self.ntfsFailureMessage(error))")
         } catch {
             ntfsMountMessage = "NTFS 挂载失败：\(error.localizedDescription)"
+            operationLog.append("mount ntfs fail mountPoint=\(mountPoint): \(error.localizedDescription)")
         }
     }
 
     /// 解密成功回调（来自 DecryptFlowModel.onMounted）：刷新列表 + 可选自动挂载 NTFS。
     func handleMountSucceeded(mountPoint: String, pid: Int32) {
+        operationLog.append("mount ok mountPoint=\(mountPoint) pid=\(pid)")
         Task {
             await refreshDevices()
             handleAutoMount(outcome: .success(mountPoint: mountPoint, pid: pid))

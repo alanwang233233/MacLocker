@@ -21,6 +21,8 @@ public final class DecryptFlowModel: ObservableObject {
     public private(set) var device: BitLockerDevice?
     /// 成功后回调（mountPoint, pid）——上层用于刷新列表/自动挂载 NTFS。
     public var onMounted: ((String, Int32) -> Void)?
+    /// 失败后回调（errorMessage）——上层用于记录操作日志（QA 可查线索）。
+    public var onMountFailure: ((String) -> Void)?
     private let gateway: any PrivilegedGateway
 
     public init(gateway: any PrivilegedGateway) {
@@ -64,7 +66,9 @@ public final class DecryptFlowModel: ObservableObject {
             stage = .succeeded(mountPoint: mountPoint, pid: pid)
             onMounted?(mountPoint, pid)
         } else {
-            stage = .failed(outcome.errorMessage ?? "挂载失败")
+            let message = outcome.errorMessage ?? "挂载失败"
+            stage = .failed(message)
+            onMountFailure?(message)
         }
     }
 

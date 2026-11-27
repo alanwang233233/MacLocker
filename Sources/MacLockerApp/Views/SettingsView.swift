@@ -48,6 +48,18 @@ struct SettingsView: View {
                 LabeledContent("当前特权模式", value: env.gateway.modeDescription)
                 LabeledContent("版本", value: HelperCoreInfo.version)
             }
+
+            Section {
+                Button {
+                    env.openLogFolder()
+                } label: {
+                    Label("打开日志文件夹", systemImage: "wrench.and.screwdriver")
+                }
+                .accessibilityLabel("打开日志文件夹")
+                Text("特权助手路径的 dislocker 日志位于 /Library/Logs/MacLocker/dislocker.log。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(20)
         .frame(width: 460)
