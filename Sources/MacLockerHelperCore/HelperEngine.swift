@@ -78,7 +78,7 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
         case .spawnFailed(let message):
             cleanupFailedMountPoint(mountPoint)
             reply(failureResponse("启动 dislocker 失败：\(message)"))
-        case .readinessTimeout(let timedOutPoint):
+        case .readinessTimeout(let timedOutPoint, _):
             cleanupFailedMountPoint(timedOutPoint)
             reply(failureResponse("解密超时：密码可能不正确或磁盘无响应"))
         }

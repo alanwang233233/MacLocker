@@ -10,7 +10,8 @@ public protocol ProcessSpawner {
 public enum DislockerMountOutcome: Equatable {
     case mounted(pid: Int32, mountPoint: String)
     case spawnFailed(String)
-    case readinessTimeout(mountPoint: String)
+    /// readiness 超时。携带已 spawn 的 pid，供上层决定终止（launcher 本身不杀）。
+    case readinessTimeout(mountPoint: String, pid: Int32)
 }
 
 public enum DislockerUnmountOutcome: Equatable {
@@ -130,7 +131,7 @@ public struct DislockerLauncher {
             }
             usleep(useconds_t(pollInterval * 1_000_000))
         }
-        return .readinessTimeout(mountPoint: spec.mountPoint)
+        return .readinessTimeout(mountPoint: spec.mountPoint, pid: pid)
     }
 
     /// 终止 dislocker 进程并等待挂载点摘除；超时仍就绪则报 kill 失败。

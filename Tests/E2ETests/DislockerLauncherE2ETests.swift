@@ -136,13 +136,14 @@ struct DislockerLauncherE2ETests {
             pollInterval: 0.05, readinessTimeout: 0.5)
         let outcome = launcher.mount(spec: makeSpec(stub: stub, mountPoint: mountPoint))
 
-        guard case .readinessTimeout(let timedOutMountPoint) = outcome else {
+        guard case .readinessTimeout(let timedOutMountPoint, let timedOutPid) = outcome else {
             Issue.record("期望 readinessTimeout，实际 \(outcome)")
             return
         }
         #expect(timedOutMountPoint == mountPoint)
+        #expect(timedOutPid == spawner.lastPid)
 
-        // 超时不杀进程：stub 仍存活（由上层决定去留），测试负责清理
+        // launcher 本身不杀进程（由上层决定去留），stub 仍存活，测试负责清理
         #expect(kill(spawner.lastPid, 0) == 0)
         killHard(spawner.lastPid)
     }
@@ -229,7 +230,7 @@ struct DislockerLauncherStateMachineTests {
         #expect(observer.umountCalls.isEmpty)
     }
 
-    @Test("observer 恒 false → readinessTimeout，且不杀进程（terminate 未调用）")
+    @Test("observer 恒 false → readinessTimeout 携带 pid，且不杀进程（terminate 未调用）")
     func observerNeverReadyBecomesTimeout() {
         let spawner = StubSpawner()
         let observer = StubObserver(probe: { false })
@@ -238,7 +239,7 @@ struct DislockerLauncherStateMachineTests {
 
         let outcome = launcher.mount(spec: makeSpec(mountPoint: "/tmp/mp"))
 
-        #expect(outcome == .readinessTimeout(mountPoint: "/tmp/mp"))
+        #expect(outcome == .readinessTimeout(mountPoint: "/tmp/mp", pid: 4242))
         #expect(spawner.terminated.isEmpty)
     }
 
