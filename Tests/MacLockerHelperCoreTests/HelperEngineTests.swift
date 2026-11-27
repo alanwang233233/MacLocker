@@ -247,7 +247,7 @@ struct HelperEngineTests {
         #expect(registry.records().isEmpty)
     }
 
-    @Test("mount readinessTimeout：response 失败、挂载点目录已清理")
+    @Test("mount readinessTimeout：终止孤儿进程、response 失败、挂载点目录已清理")
     func mountReadinessTimeoutCleansMountPoint() {
         let root = makeTempMountRoot()
         defer { try? FileManager.default.removeItem(atPath: root) }
@@ -264,8 +264,8 @@ struct HelperEngineTests {
         #expect(reply?.errorMessage?.contains("解密超时") == true)
         #expect(FileManager.default.fileExists(atPath: "\(root)/MacLocker-Backup") == false)
         #expect(registry.records().isEmpty)
-        // launcher 语义保持：超时不杀进程（terminate 未被调用），进程由上层/测试清理
-        #expect(spawner.terminated.isEmpty)
+        // 超时后 engine 必须终止已 spawn 的孤儿 dislocker 进程（stub 返回 pid 4242）
+        #expect(spawner.terminated == [4242])
     }
 
     @Test("mount 目录创建失败（mountRoot 为文件）：失败 response")

@@ -78,7 +78,9 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
         case .spawnFailed(let message):
             cleanupFailedMountPoint(mountPoint)
             reply(failureResponse("启动 dislocker 失败：\(message)"))
-        case .readinessTimeout(let timedOutPoint, _):
+        case .readinessTimeout(let timedOutPoint, let orphanPid):
+            // 密码错误或设备无响应时避免遗留 root 孤儿进程：立即终止再清目录
+            launcher.terminate(pid: orphanPid)
             cleanupFailedMountPoint(timedOutPoint)
             reply(failureResponse("解密超时：密码可能不正确或磁盘无响应"))
         }
@@ -129,9 +131,7 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
     }
 
     /// mount 失败（非 mounted）时清理刚创建的挂载点目录。
-    /// 说明：launcher 的 readinessTimeout 语义不杀进程且 outcome 不携带 pid，
-    /// engine 层拿不到 pid 无法 terminate，只清目录；遗留 stub/dislocker 进程
-    /// 由其自然退出或上层后续处理（见 T2.4 报告）。
+    /// spawnFailed：进程未起，无孤儿；readinessTimeout：engine 先 terminate 孤儿进程再清目录。
     private func cleanupFailedMountPoint(_ mountPoint: String) {
         try? FileManager.default.removeItem(atPath: mountPoint)
     }

@@ -134,6 +134,11 @@ public struct DislockerLauncher {
         return .readinessTimeout(mountPoint: spec.mountPoint, pid: pid)
     }
 
+    /// 直通终止（超时清理等场景）：委托给注入的 spawner。
+    public func terminate(pid: Int32) {
+        spawner.terminate(pid: pid)
+    }
+
     /// 终止 dislocker 进程并等待挂载点摘除；超时仍就绪则报 kill 失败。
     public func unmount(mountPoint: String, pid: Int32) -> DislockerUnmountOutcome {
         spawner.terminate(pid: pid)
