@@ -24,9 +24,10 @@ public struct DislockerLaunchSpec: Equatable {
 
 public enum DislockerCommandBuilder {
     /// 构建启动 dislocker 的规格：凭据明文只进 environment（DISLOCKER_PASSWORD），绝不进 argv。
+    /// - Parameter logFile: 诊断日志路径（dislocker `-l LOG_FILE`）；nil 保持旧行为。
     public static func makeSpec(
         devicePath: String, mountPoint: String, credentials: BitLockerCredentials,
-        readOnly: Bool, dislockerPath: String
+        readOnly: Bool, dislockerPath: String, logFile: String? = nil
     ) -> DislockerLaunchSpec {
         let credentialFlag: String
         let secret: String
@@ -42,11 +43,15 @@ public enum DislockerCommandBuilder {
         if readOnly {
             argv.append("-r")
         }
-        argv.append(contentsOf: ["-V", devicePath, credentialFlag, "--", mountPoint])
+        argv.append(contentsOf: ["-V", devicePath, credentialFlag])
+        if let logFile {
+            argv.append(contentsOf: ["-l", logFile])
+        }
+        argv.append(contentsOf: ["--", mountPoint])
         return DislockerLaunchSpec(
             argv: argv,
             environment: ["DISLOCKER_PASSWORD": secret],
             mountPoint: mountPoint,
-            logFile: nil)
+            logFile: logFile)
     }
 }

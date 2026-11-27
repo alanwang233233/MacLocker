@@ -8,13 +8,17 @@ public struct HelperConfiguration {
     public let mountRoot: String
     /// SecCode 校验 requirement 字符串。
     public let connectionCodeRequirement: String
+    /// dislocker 诊断日志路径（`-l` 旗标）；nil = 不写日志。生产为固定 helper 侧路径。
+    public let dislockerLogFile: String?
 
     public init(
-        dislockerPath: String, mountRoot: String, connectionCodeRequirement: String
+        dislockerPath: String, mountRoot: String, connectionCodeRequirement: String,
+        dislockerLogFile: String? = nil
     ) {
         self.dislockerPath = dislockerPath
         self.mountRoot = mountRoot
         self.connectionCodeRequirement = connectionCodeRequirement
+        self.dislockerLogFile = dislockerLogFile
     }
 
     /// 生产配置。
@@ -45,6 +49,7 @@ public struct HelperConfiguration {
         return HelperConfiguration(
             dislockerPath: dislockerPath,
             mountRoot: "/Volumes",
-            connectionCodeRequirement: requirement)
+            connectionCodeRequirement: requirement,
+            dislockerLogFile: "/Library/Logs/MacLocker/dislocker.log")
     }
 }

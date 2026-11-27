@@ -36,6 +36,18 @@ struct HelperConfigurationTests {
         defer { unsetenv("MACLOCKER_CODE_REQUIREMENT") }
         #expect(HelperConfiguration.production().connectionCodeRequirement == "identifier \"test.only\"")
     }
+    @Test("production(): dislockerLogFile 为固定 helper 侧日志路径")
+    func productionDislockerLogFileIsFixedHelperPath() {
+        #expect(HelperConfiguration.production().dislockerLogFile == "/Library/Logs/MacLocker/dislocker.log")
+    }
+
+    @Test("memberwise init：dislockerLogFile 缺省为 nil（向后兼容）")
+    func memberwiseInitDefaultsLogFileToNil() {
+        let config = HelperConfiguration(
+            dislockerPath: "/usr/bin/dislocker", mountRoot: "/Volumes",
+            connectionCodeRequirement: "identifier \"x\"")
+        #expect(config.dislockerLogFile == nil)
+    }
 }
 
 /// T2.4：HelperEngine —— Spawner/Observer 替身驱动（DislockerLauncher 为具体 struct，
@@ -116,7 +128,8 @@ struct HelperEngineTests {
         reader: RawSectorReader,
         spawner: ProcessSpawner,
         observer: MountPointObserving,
-        readinessTimeout: TimeInterval = 1
+        readinessTimeout: TimeInterval = 1,
+        dislockerLogFile: String? = nil
     ) -> (HelperEngine, MountRegistry) {
         let registry = MountRegistry()
         let launcher = DislockerLauncher(
@@ -126,7 +139,8 @@ struct HelperEngineTests {
             configuration: HelperConfiguration(
                 dislockerPath: "/usr/bin/dislocker",
                 mountRoot: mountRoot,
-                connectionCodeRequirement: "identifier \"com.alanwang.MacLocker\""),
+                connectionCodeRequirement: "identifier \"com.alanwang.MacLocker\"",
+                dislockerLogFile: dislockerLogFile),
             sectorReader: reader,
             launcher: launcher,
             registry: registry)
@@ -419,5 +433,66 @@ struct HelperEngineTests {
         let spec = spawner.spawnCalls.first
         #expect(spec?.environment["DISLOCKER_PASSWORD"] == sentinel)
         #expect(spec?.argv.contains(sentinel) == false)
+    }
+
+    // MARK: - 诊断日志透传
+
+    @Test("mount：configuration 带 dislockerLogFile 时 spawner 收到 argv 含 -l <path> 且 spec.logFile 回填")
+    func mountPassesLogFileToSpec() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let logFile = root + "/logs/dislocker.log"
+        let spawner = RecordingSpawner()
+        let (engine, _) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: spawner, observer: StubObserver(filePresent: true),
+            dislockerLogFile: logFile)
+
+        engine.mount(makeRequest()) { _ in }
+
+        let spec = spawner.spawnCalls.first
+        #expect(spec?.logFile == logFile)
+        #expect(spec?.argv.contains("-l") == true)
+        #expect(spec?.argv.contains(logFile) == true)
+        // -l 紧随凭据 flag 之后、-- 之前
+        if let argv = spec?.argv,
+           let lIndex = argv.firstIndex(of: "-l"),
+           let uIndex = argv.firstIndex(of: "-u"),
+           let dashIndex = argv.firstIndex(of: "--") {
+            #expect(lIndex == uIndex + 1)
+            #expect(dashIndex == lIndex + 2)
+        }
+    }
+
+    @Test("mount：dislockerLogFile 非 nil 时其父目录被创建（幂等 best-effort）")
+    func mountCreatesLogFileParentDirectory() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let logFile = root + "/deep/nested/logs/dislocker.log"
+        let (engine, _) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: RecordingSpawner(), observer: StubObserver(filePresent: true),
+            dislockerLogFile: logFile)
+
+        engine.mount(makeRequest()) { _ in }
+
+        var isDirectory: ObjCBool = false
+        #expect(FileManager.default.fileExists(
+            atPath: (logFile as NSString).deletingLastPathComponent, isDirectory: &isDirectory))
+        #expect(isDirectory.boolValue)
+    }
+
+    @Test("mount：dislockerLogFile 为 nil 时不建额外目录，spec.logFile 为 nil")
+    func mountWithoutLogFileKeepsSpecNil() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let spawner = RecordingSpawner()
+        let (engine, _) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: spawner, observer: StubObserver(filePresent: true))
+
+        engine.mount(makeRequest()) { _ in }
+
+        #expect(spawner.spawnCalls.first?.logFile == nil)
     }
 }
