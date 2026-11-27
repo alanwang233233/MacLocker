@@ -78,19 +78,34 @@ public extension XPCCredentials {
 
 // MARK: - 探测消息
 
-/// 探测请求载荷。当前无字段：Helper 收到即扫描全部块设备，后续按需扩展。
+/// 探测请求载荷：主程序把 diskutil 过滤后的候选分区设备路径交给 Helper 逐一探测。
 public final class XPCProbeRequest: NSObject, NSSecureCoding {
+    public let devicePaths: [String]
+
     public static var supportsSecureCoding: Bool { true }
 
-    public override init() {
+    private enum CodingKeys {
+        static let devicePaths = "devicePaths"
+    }
+
+    public init(devicePaths: [String]) {
+        self.devicePaths = devicePaths
         super.init()
     }
 
     public required init?(coder: NSCoder) {
+        guard
+            let decoded = coder.decodeObject(
+                of: [NSArray.self, NSString.self], forKey: CodingKeys.devicePaths)
+                as? [String]
+        else { return nil }
+        self.devicePaths = decoded
         super.init()
     }
 
-    public func encode(with coder: NSCoder) {}
+    public func encode(with coder: NSCoder) {
+        coder.encode(devicePaths, forKey: CodingKeys.devicePaths)
+    }
 }
 
 /// 单个块设备的探测结果。
