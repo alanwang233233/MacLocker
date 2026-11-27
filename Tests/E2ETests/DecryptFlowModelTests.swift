@@ -237,6 +237,45 @@ struct DecryptFlowModelTests {
         #expect(model.canSubmit())
     }
 
+    @Test("submit 失败：onMountFailure 钩子收到同一文案；未设置钩子时静默")
+    @MainActor
+    func submitFailureCallsOnMountFailureHook() async {
+        let (model, _) = makeModel(
+            device: makeDevice(),
+            outcome: .failure("解密超时：密码可能不正确或磁盘无响应"))
+        var received: [String] = []
+        model.onMountFailure = { message in received.append(message) }
+        model.password = "wrong"
+        await model.submit()
+
+        #expect(received == ["解密超时：密码可能不正确或磁盘无响应"])
+
+        // 未设置钩子：不崩溃
+        let (plainModel, _) = makeModel(device: makeDevice(), outcome: .failure("挂载失败"))
+        plainModel.password = "wrong"
+        await plainModel.submit()
+        guard case .failed = plainModel.stage else {
+            Issue.record("期望 .failed，实际 \(plainModel.stage)")
+            return
+        }
+    }
+
+    @Test("submit 成功：onMountFailure 不被调用")
+    @MainActor
+    func submitSuccessDoesNotCallOnMountFailure() async {
+        let (model, _) = makeModel(device: makeDevice())
+        var called = false
+        model.onMountFailure = { _ in called = true }
+        model.password = "secret"
+        await model.submit()
+
+        #expect(called == false)
+        guard case .succeeded = model.stage else {
+            Issue.record("期望 .succeeded，实际 \(model.stage)")
+            return
+        }
+    }
+
     // MARK: begin / reset
 
     @Test("begin：设定目标并清空输入，stage 归 idle")
