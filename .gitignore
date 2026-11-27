@@ -1,0 +1,16 @@
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+build/
+dist/
+*.dmg
+*.zip
+Vendor/mbedtls/
+Vendor/mbedtls-install/
+Package.resolved
+xcuserdata/
+*.xcuserstate
+.idea/
+.vscode/
+scripts/.tmp/
