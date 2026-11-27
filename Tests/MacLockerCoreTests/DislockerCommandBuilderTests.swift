@@ -77,4 +77,51 @@ struct DislockerCommandBuilderTests {
         #expect(spec.mountPoint == mountPoint)
         #expect(spec.logFile == nil)
     }
+
+    // MARK: - logFile 参数（诊断日志）
+
+    @Test("logFile 非 nil：argv 追加 -l <path>（凭据 flag 之后、-- 之前）且回填 spec.logFile")
+    func logFileAppendedBetweenCredentialFlagAndDoubleDash() {
+        let logFile = "/Library/Logs/MacLocker/dislocker.log"
+        let spec = DislockerCommandBuilder.makeSpec(
+            devicePath: device, mountPoint: mountPoint,
+            credentials: .userPassword("S3cret!"), readOnly: true,
+            dislockerPath: dislocker, logFile: logFile)
+        let expected = [dislocker, "-r", "-V", device, "-u", "-l", logFile, "--", mountPoint]
+        #expect(spec.argv == expected)
+        #expect(spec.logFile == logFile)
+        #expect(!spec.argv.joined(separator: " ").contains("S3cret!"))
+    }
+
+    @Test("logFile 非 nil：恢复密钥 + 读写时 -l 同样插在 -p 之后、-- 之前")
+    func logFileWithRecoveryKeyReadWrite() {
+        let logFile = "/tmp/dislocker-test.log"
+        let spec = DislockerCommandBuilder.makeSpec(
+            devicePath: device, mountPoint: mountPoint,
+            credentials: .recoveryKey("123456"), readOnly: false,
+            dislockerPath: dislocker, logFile: logFile)
+        let expected = [dislocker, "-V", device, "-p", "-l", logFile, "--", mountPoint]
+        #expect(spec.argv == expected)
+        #expect(spec.logFile == logFile)
+    }
+
+    @Test("logFile 缺省（nil）：argv 与旧契约逐字节一致，spec.logFile 为 nil")
+    func defaultNilLogFileKeepsLegacyArgv() {
+        let spec = DislockerCommandBuilder.makeSpec(
+            devicePath: device, mountPoint: mountPoint,
+            credentials: .userPassword("pw"), readOnly: true,
+            dislockerPath: dislocker)
+        let expected = [dislocker, "-r", "-V", device, "-u", "--", mountPoint]
+        #expect(spec.argv == expected)
+        #expect(spec.logFile == nil)
+    }
+
+    @Test("logFile 非 nil：environment 凭据卫生不受影响")
+    func logFileKeepsEnvironmentCredentialOnly() {
+        let spec = DislockerCommandBuilder.makeSpec(
+            devicePath: device, mountPoint: mountPoint,
+            credentials: .userPassword("S3cret!"), readOnly: true,
+            dislockerPath: dislocker, logFile: "/tmp/l.log")
+        #expect(spec.environment == ["DISLOCKER_PASSWORD": "S3cret!"])
+    }
 }
