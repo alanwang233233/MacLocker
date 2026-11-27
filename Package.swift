@@ -23,6 +23,6 @@ let package = Package(
         ),
         .testTarget(name: "MacLockerCoreTests", dependencies: ["MacLockerCore"]),
         .testTarget(name: "MacLockerHelperCoreTests", dependencies: ["MacLockerHelperCore", "MacLockerCore"]),
-        .testTarget(name: "E2ETests", dependencies: ["MacLockerCore", "MacLockerHelperCore"]),
+        .testTarget(name: "E2ETests", dependencies: ["MacLockerCore", "MacLockerHelperCore", "MacLockerApp"]),
     ]
 )
