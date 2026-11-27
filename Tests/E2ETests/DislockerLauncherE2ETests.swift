@@ -174,9 +174,12 @@ struct DislockerLauncherStateMachineTests {
     final class StubSpawner: ProcessSpawner {
         let errorToThrow: Error?
         private(set) var terminated: [pid_t] = []
+        /// terminate 时同步触发的钩子（模拟 stub 收到 SIGTERM 后删文件），保证测试确定性。
+        let onTerminate: ((pid_t) -> Void)?
 
-        init(errorToThrow: Error? = nil) {
+        init(errorToThrow: Error? = nil, onTerminate: ((pid_t) -> Void)? = nil) {
             self.errorToThrow = errorToThrow
+            self.onTerminate = onTerminate
         }
 
         func spawn(spec: DislockerLaunchSpec) throws -> pid_t {
@@ -186,6 +189,7 @@ struct DislockerLauncherStateMachineTests {
 
         func terminate(pid: pid_t) {
             terminated.append(pid)
+            onTerminate?(pid)
         }
     }
 
@@ -259,15 +263,13 @@ struct DislockerLauncherStateMachineTests {
 
     @Test("unmount：terminate 后文件消失 → bestEffortUmount → unmounted")
     func unmountHappyPathCallsUmount() {
-        let spawner = StubSpawner()
-        // 跨线程共享的就绪标志必须同步（CI ARM64 上曾因数据竞态偶发超时误报）
         let filePresent = AtomicFlag(true)
+        // 文件消失由 terminate 钩子同步触发——不依赖任何调度时序（CI 4 核并行下
+        // asyncAfter 曾被饿死导致超时误报），语义与真实 stub「SIGTERM 后删文件」一致。
+        let spawner = StubSpawner(onTerminate: { _ in filePresent.set(false) })
         let observer = StubObserver(probe: { filePresent.current })
         let launcher = DislockerLauncher(
             spawner: spawner, observer: observer, pollInterval: 0.01, readinessTimeout: 1)
-
-        // 模拟 stub 收到 SIGTERM 后删除 dislocker-file
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { filePresent.set(false) }
 
         let outcome = launcher.unmount(mountPoint: "/tmp/mp", pid: 4242)
 
