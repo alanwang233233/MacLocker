@@ -208,9 +208,9 @@ log "终验..."
 verify_no_banned() {
   local file="$1" out allow bad
   out="$(otool -L "$file")"
-  # 逐行检查依赖；允许：系统库、macFUSE libfuse*、@rpath/libdislocker*、@executable_path 自身路径
+  # 逐行检查依赖；允许：系统库、macFUSE libfuse*（Intel: /usr/local；ARM/CI brew: /opt/homebrew）、@rpath/libdislocker*、@executable_path 自身路径
   bad="$(printf '%s\n' "$out" | tail -n +2 | awk '{print $1}' | grep -v \
-    -E '^(/usr/lib/|/System/|/usr/local/lib/libfuse[^/]*\.dylib$|@rpath/libdislocker[^/]*\.dylib$|@executable_path)' || true)"
+    -E '^(/usr/lib/|/System/|/usr/local/lib/libfuse[^/]*\.dylib$|/opt/homebrew/lib/libfuse[^/]*\.dylib$|@rpath/libdislocker[^/]*\.dylib$|@executable_path)' || true)"
   if [ -n "$bad" ]; then
     fail "otool -L 出现不允许的依赖（$file）：
 $out
