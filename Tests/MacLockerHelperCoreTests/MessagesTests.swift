@@ -128,10 +128,18 @@ struct MessagesTests {
 
     // MARK: - 探测消息
 
-    @Test("XPCProbeRequest 空载荷往返")
+    @Test("XPCProbeRequest 携带候选设备路径往返")
     func probeRequestRoundtrip() {
-        let decoded = roundtrip(XPCProbeRequest(), classes: [XPCProbeRequest.self])
+        let original = XPCProbeRequest(devicePaths: ["/dev/disk9s4", "/dev/disk2s1"])
+        let decoded = roundtrip(original, classes: [XPCProbeRequest.self, NSArray.self, NSString.self])
+        #expect(decoded?.devicePaths == original.devicePaths)
+    }
+
+    @Test("XPCProbeRequest 空列表往返")
+    func probeRequestEmptyListRoundtrip() {
+        let decoded = roundtrip(XPCProbeRequest(devicePaths: []), classes: [XPCProbeRequest.self, NSArray.self, NSString.self])
         #expect(decoded != nil)
+        #expect(decoded?.devicePaths.isEmpty == true)
     }
 
     @Test("XPCProbeItem 往返逐字段相等")
