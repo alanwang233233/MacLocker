@@ -266,6 +266,123 @@ struct PromptedMountTests {
     }
 }
 
+// MARK: - 诊断日志（logDirectory）
+
+/// 记录 run 调用时刻目录存在性的 shell 替身（钉死「先建目录、后执行脚本」顺序）。
+final class ExistenceRecordingShell: PrivilegeShellExecuting {
+    let watchedDirectory: String
+    private(set) var dirExistedAtRun: [Bool] = []
+    init(watchedDirectory: String) { self.watchedDirectory = watchedDirectory }
+    func run(script: String) async -> (code: Int32, out: String) {
+        dirExistedAtRun.append(FileManager.default.fileExists(atPath: watchedDirectory))
+        return (0, "")
+    }
+}
+
+@Suite
+struct PromptedGatewayLogTests {
+    private static func makeRequest() -> GatewayMountRequest {
+        GatewayMountRequest(
+            devicePath: "/dev/disk2s1", credentials: .userPassword("secret-pw"),
+            readOnly: true, labelHint: "BACKUP", bsdName: "disk2s1")
+    }
+
+    private static func makeGateway(
+        shell: PrivilegeShellExecuting, holder: ReadinessHolder,
+        logDirectory: String?
+    ) -> PromptedGateway {
+        PromptedGateway(
+            shell: shell,
+            sectorReader: FakeSectorReader(handler: { _ in Data() }),
+            mountRoot: "/Volumes",
+            dislockerPath: "/opt/dislocker",
+            readiness: holder.closure(),
+            pollInterval: 0.01,
+            readinessTimeout: 0.5,
+            logDirectory: logDirectory)
+    }
+
+    @Test("logDirectory 非 nil：mount 脚本重定向到日志文件且不含 /dev/null")
+    func mountScriptRedirectsToLogFileWhenLogDirectoryProvided() async {
+        let shell = FakeShell(result: (0, ""))
+        let gateway = Self.makeGateway(
+            shell: shell, holder: ReadinessHolder(ready: true),
+            logDirectory: "/Library/Logs/MacLocker")
+
+        _ = await gateway.mount(request: Self.makeRequest())
+
+        let script = shell.scripts[0]
+        #expect(script.contains(">'/Library/Logs/MacLocker/dislocker-disk2s1.log' 2>&1"))
+        #expect(!script.contains("/dev/null"))
+        // 凭据卫生与后台化形态维持不变
+        #expect(script.contains("DISLOCKER_PASSWORD='secret-pw'"))
+        #expect(script.contains("nohup"))
+        #expect(script.hasSuffix("&"))
+    }
+
+    @Test("logDirectory 缺省（nil）：脚本保持旧形态 >/dev/null 2>&1")
+    func mountScriptKeepsDevNullWhenLogDirectoryNil() async {
+        let shell = FakeShell(result: (0, ""))
+        let gateway = Self.makeGateway(
+            shell: shell, holder: ReadinessHolder(ready: true), logDirectory: nil)
+
+        _ = await gateway.mount(request: Self.makeRequest())
+
+        let script = shell.scripts[0]
+        #expect(script.contains(">/dev/null 2>&1"))
+        #expect(!script.contains("dislocker-"))
+    }
+
+    @Test("readiness 超时：失败文案保留原文案且追加日志路径")
+    func timeoutFailureMessageMentionsLogFilePath() async {
+        let shell = FakeShell(result: (0, ""))
+        let gateway = PromptedGateway(
+            shell: shell,
+            sectorReader: FakeSectorReader(handler: { _ in Data() }),
+            mountRoot: "/Volumes",
+            dislockerPath: "/opt/dislocker",
+            readiness: { _ in false },
+            pollInterval: 0.01,
+            readinessTimeout: 0.05,
+            logDirectory: "/Library/Logs/MacLocker")
+
+        let outcome = await gateway.mount(request: Self.makeRequest())
+
+        #expect(!outcome.ok)
+        #expect(outcome.errorMessage == "解密超时：密码可能不正确或磁盘无响应，日志：/Library/Logs/MacLocker/dislocker-disk2s1.log")
+    }
+
+    @Test("logDirectory 指向的目录在脚本执行前被真实创建（幂等）")
+    func mountCreatesLogDirectoryBeforeRunningScript() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("maclocker-gwlog-\(UUID().uuidString)", isDirectory: true)
+            .path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        #expect(FileManager.default.fileExists(atPath: dir) == false)
+
+        let shell = ExistenceRecordingShell(watchedDirectory: dir)
+        let gateway = Self.makeGateway(
+            shell: shell, holder: ReadinessHolder(ready: true), logDirectory: dir)
+
+        _ = await gateway.mount(request: Self.makeRequest())
+
+        #expect(shell.dirExistedAtRun == [true]) // 脚本执行时目录已存在
+        var isDirectory: ObjCBool = false
+        #expect(FileManager.default.fileExists(atPath: dir, isDirectory: &isDirectory))
+        #expect(isDirectory.boolValue)
+
+        // 再次挂载：幂等，不崩溃
+        _ = await gateway.mount(request: Self.makeRequest(bsdName: "disk3s1"))
+        #expect(shell.dirExistedAtRun == [true, true])
+    }
+
+    private static func makeRequest(bsdName: String) -> GatewayMountRequest {
+        GatewayMountRequest(
+            devicePath: "/dev/\(bsdName)", credentials: .userPassword("secret-pw"),
+            readOnly: true, labelHint: "BACKUP", bsdName: bsdName)
+    }
+}
+
 // MARK: - registry / unmount / activeMounts
 
 @Suite
