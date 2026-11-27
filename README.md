@@ -85,6 +85,10 @@ brew install --cask macfuse
 克隆仓库后跑两条命令即可（见下方「从源码构建」），产物就是原生 Intel 版。
 </details>
 
+## 日志排查
+
+挂载失败先看 `~/Library/Logs/MacLocker/`（app 操作日志，降级模式的 dislocker 输出也在这里）。特权助手路径的 dislocker 日志位于 `/Library/Logs/MacLocker/dislocker.log`；设置面板底部可一键打开日志文件夹。
+
 ## 从源码构建
 
 ```bash

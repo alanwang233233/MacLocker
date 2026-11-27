@@ -66,7 +66,14 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
         let spec = DislockerCommandBuilder.makeSpec(
             devicePath: request.devicePath, mountPoint: mountPoint,
             credentials: credentials, readOnly: request.readOnly,
-            dislockerPath: configuration.dislockerPath)
+            dislockerPath: configuration.dislockerPath,
+            logFile: configuration.dislockerLogFile)
+        // 日志父目录 best-effort 预创建（幂等）；失败静默——dislocker 写不了日志不影响挂载。
+        if let logFile = configuration.dislockerLogFile {
+            try? FileManager.default.createDirectory(
+                atPath: (logFile as NSString).deletingLastPathComponent,
+                withIntermediateDirectories: true)
+        }
 
         switch launcher.mount(spec: spec) {
         case .mounted(let pid, let mountedPoint):

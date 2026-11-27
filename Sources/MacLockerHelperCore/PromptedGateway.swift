@@ -51,6 +51,8 @@ public final class PromptedGateway: PrivilegedGateway, @unchecked Sendable {
     private let sectorReader: RawSectorReader
     private let mountRoot: String
     private let dislockerPath: String
+    /// disloader 输出重定向目录；nil = 维持 /dev/null 现状（无日志）。
+    private let logDirectory: String?
     /// dislocker-file 就绪检测（默认文件系统实现，测试可注入缩短/翻转）。
     private let readiness: (String) -> Bool
     private let pollInterval: TimeInterval
@@ -67,12 +69,14 @@ public final class PromptedGateway: PrivilegedGateway, @unchecked Sendable {
         dislockerPath: String = "/usr/local/bin/dislocker",
         readiness: @escaping (String) -> Bool = PromptedGateway.defaultReadiness,
         pollInterval: TimeInterval = 0.2,
-        readinessTimeout: TimeInterval = 20
+        readinessTimeout: TimeInterval = 20,
+        logDirectory: String? = nil
     ) {
         self.shell = shell
         self.sectorReader = sectorReader
         self.mountRoot = mountRoot
         self.dislockerPath = dislockerPath
+        self.logDirectory = logDirectory
         self.readiness = readiness
         self.pollInterval = pollInterval
         self.readinessTimeout = readinessTimeout
@@ -164,8 +168,18 @@ public final class PromptedGateway: PrivilegedGateway, @unchecked Sendable {
             return .failure("凭据缺失")
         }
 
+        // 日志目录 best-effort 预创建（幂等）；失败静默——脚本内重定向写不了也无碍主流程。
+        let logFilePath = logDirectory.map {
+            ($0 as NSString).appendingPathComponent("dislocker-\(request.bsdName).log")
+        }
+        if let logDirectory {
+            try? FileManager.default.createDirectory(
+                atPath: logDirectory, withIntermediateDirectories: true)
+        }
+
         let script = Self.mountScript(
-            mountPoint: mountPoint, secret: secret, argv: spec.argv)
+            mountPoint: mountPoint, secret: secret, argv: spec.argv,
+            logFilePath: logFilePath)
 
         let (code, _) = await shell.run(script: script)
         guard code == 0 else {
@@ -174,7 +188,11 @@ public final class PromptedGateway: PrivilegedGateway, @unchecked Sendable {
 
         guard await waitForReadiness(mountPoint: mountPoint) else {
             // 降级模式无 pid（-1 占位），无法杀 root 孤儿进程——见类文档局限说明。
-            return .failure("解密超时：密码可能不正确或磁盘无响应")
+            var message = "解密超时：密码可能不正确或磁盘无响应"
+            if let logFilePath {
+                message += "，日志：\(logFilePath)"
+            }
+            return .failure(message)
         }
 
         // 降级模式拿不到 dislocker pid，以 -1 占位（见类文档局限说明）。
@@ -187,11 +205,20 @@ public final class PromptedGateway: PrivilegedGateway, @unchecked Sendable {
 
     /// 构造挂载脚本。**凭据卫生**：密码只出现在 `DISLOCKER_PASSWORD=` 赋值处
     /// （经 shellQuoted 转义），绝不进入 argv 或脚本其余部分（单测钉死）。
-    static func mountScript(mountPoint: String, secret: String, argv: [String]) -> String {
+    /// - Parameter logFilePath: 非 nil 时输出重定向到该日志文件；nil 维持 /dev/null。
+    static func mountScript(
+        mountPoint: String, secret: String, argv: [String], logFilePath: String? = nil
+    ) -> String {
         let quotedArgv = argv.map { shellQuoted($0) }.joined(separator: " ")
         let assignment = "DISLOCKER_PASSWORD=\(shellQuoted(secret))"
+        let redirect: String
+        if let logFilePath {
+            redirect = ">\(shellQuoted(logFilePath)) 2>&1"
+        } else {
+            redirect = ">/dev/null 2>&1"
+        }
         return "mkdir -p \(shellQuoted(mountPoint)) && "
-            + "\(assignment) nohup \(quotedArgv) >/dev/null 2>&1 &"
+            + "\(assignment) nohup \(quotedArgv) \(redirect) &"
     }
 
     /// 轮询挂载点就绪（readiness 闭包），超时返回 false。
