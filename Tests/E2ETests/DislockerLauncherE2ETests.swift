@@ -260,18 +260,37 @@ struct DislockerLauncherStateMachineTests {
     @Test("unmount：terminate 后文件消失 → bestEffortUmount → unmounted")
     func unmountHappyPathCallsUmount() {
         let spawner = StubSpawner()
-        var filePresent = true
-        let observer = StubObserver(probe: { filePresent })
+        // 跨线程共享的就绪标志必须同步（CI ARM64 上曾因数据竞态偶发超时误报）
+        let filePresent = AtomicFlag(true)
+        let observer = StubObserver(probe: { filePresent.current })
         let launcher = DislockerLauncher(
             spawner: spawner, observer: observer, pollInterval: 0.01, readinessTimeout: 1)
 
         // 模拟 stub 收到 SIGTERM 后删除 dislocker-file
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { filePresent = false }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { filePresent.set(false) }
 
         let outcome = launcher.unmount(mountPoint: "/tmp/mp", pid: 4242)
 
         #expect(outcome == .unmounted)
         #expect(spawner.terminated == [4242])
         #expect(observer.umountCalls == ["/tmp/mp"])
+    }
+}
+
+/// 跨线程读写的小布尔标志（测试专用同步原语）。
+final class AtomicFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool
+
+    init(_ value: Bool) {
+        self.value = value
+    }
+
+    var current: Bool {
+        lock.withLock { value }
+    }
+
+    func set(_ newValue: Bool) {
+        lock.withLock { value = newValue }
     }
 }
