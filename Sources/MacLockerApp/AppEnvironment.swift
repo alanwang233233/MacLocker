@@ -54,6 +54,11 @@ final class AppEnvironment: ObservableObject {
     /// helper 注册动作进行中/结果提示。
     @Published var helperRegistrationMessage: String?
     @Published var isRegisteringHelper = false
+    /// 解密挂载点 → 已挂出的 NTFS 卷路径。「打开目录」据此优先打开 NTFS 卷目录
+    ///（挂载 NTFS 成功写入，断开设备清除）。
+    @Published private(set) var ntfsVolumeByMountPoint: [String: String] = [:]
+    /// 正在执行 unmount / 挂载 NTFS 的解密挂载点集合——设备卡片据此禁用按钮并显示进度。
+    @Published var inFlightMountPoints: Set<String> = []
 
     private init() {
         operationLog = OperationLog(
@@ -211,21 +216,29 @@ final class AppEnvironment: ObservableObject {
     }
 
     /// 断开已挂载的设备（unmount 后刷新列表）。失败写入 ntfsMountMessage（UI 横幅可见）。
+    /// 期间设备卡片呈忙碌态（inFlightMountPoints）；成功后清除 NTFS 卷映射。
     func unmount(_ device: BitLockerDevice) async {
         guard case .alreadyMounted(let mountPoint) = device.state else { return }
+        inFlightMountPoints.insert(mountPoint)
+        defer { inFlightMountPoints.remove(mountPoint) }
         let outcome = await gateway.unmount(mountPoint: mountPoint)
         operationLog.append(
             "unmount mountPoint=\(mountPoint) ok=\(outcome.ok)"
             + (outcome.ok ? "" : " error=\(outcome.errorMessage ?? "未知")"))
-        if !outcome.ok {
+        if outcome.ok {
+            ntfsVolumeByMountPoint.removeValue(forKey: mountPoint)
+        } else {
             ntfsMountMessage = "卸载失败：\(outcome.errorMessage ?? "未知")"
         }
         await refreshDevices()
     }
 
-    /// 在 Finder 中打开挂载目录（open 失败时兜底为 Finder 选中显示）。
+    /// 在 Finder 中打开挂载目录（挂载 NTFS 后优先打开 NTFS 卷目录；
+    /// open 失败时兜底为 Finder 选中显示）。
     func openMountPoint(_ mountPoint: String) {
-        let url = URL(fileURLWithPath: mountPoint)
+        let target = OpenTargetResolver.resolveOpenTarget(
+            mountPoint: mountPoint, ntfsVolumeByMountPoint: ntfsVolumeByMountPoint)
+        let url = URL(fileURLWithPath: target)
         if !NSWorkspace.shared.open(url) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
@@ -241,10 +254,13 @@ final class AppEnvironment: ObservableObject {
     /// 用户态 hdiutil 无法完成此步骤。
     func mountNTFS(at mountPoint: String) async {
         let dislockerFile = (mountPoint as NSString).appendingPathComponent("dislocker-file")
+        inFlightMountPoints.insert(mountPoint)
+        defer { inFlightMountPoints.remove(mountPoint) }
         let outcome = await gatewayBox.attachNTFS(
             dislockerFilePath: dislockerFile,
             readOnly: UserDefaults.standard.bool(forKey: SettingsKeys.readOnlyDefault))
         if outcome.ok, let mountedPoint = outcome.mountPoint {
+            ntfsVolumeByMountPoint[mountPoint] = mountedPoint
             var message = "已挂载 NTFS：\(mountedPoint)"
             if let extra = outcome.errorMessage {
                 message += "（\(extra)）"
@@ -272,10 +288,13 @@ final class AppEnvironment: ObservableObject {
         guard UserDefaults.standard.bool(forKey: SettingsKeys.autoMountNTFS),
               let mountPoint = outcome.mountPoint else { return }
         let dislockerFile = (mountPoint as NSString).appendingPathComponent("dislocker-file")
+        inFlightMountPoints.insert(mountPoint)
+        defer { inFlightMountPoints.remove(mountPoint) }
         let attachOutcome = await gatewayBox.attachNTFS(
             dislockerFilePath: dislockerFile,
             readOnly: UserDefaults.standard.bool(forKey: SettingsKeys.readOnlyDefault))
         if attachOutcome.ok, let mountedPoint = attachOutcome.mountPoint {
+            ntfsVolumeByMountPoint[mountPoint] = mountedPoint
             var message = "已自动挂载 NTFS：\(mountedPoint)"
             if let extra = attachOutcome.errorMessage {
                 message += "（\(extra)）"
