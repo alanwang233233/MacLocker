@@ -9,6 +9,7 @@ struct GatewayBoxTests {
         private(set) var probeCalls: [[String]] = []
         private(set) var mountCalls: [GatewayMountRequest] = []
         private(set) var unmountCalls: [String] = []
+        private(set) var attachNTFSCalls: [(path: String, readOnly: Bool)] = []
         private(set) var activeMountsCalls = 0
 
         init(id: String) { self.id = id }
@@ -28,6 +29,11 @@ struct GatewayBoxTests {
         func unmount(mountPoint: String) async -> GatewayMountOutcome {
             unmountCalls.append(mountPoint)
             return .success(mountPoint: mountPoint, pid: 2)
+        }
+
+        func attachNTFS(dislockerFilePath: String, readOnly: Bool) async -> GatewayMountOutcome {
+            attachNTFSCalls.append((dislockerFilePath, readOnly))
+            return .success(mountPoint: "/Volumes/attach-\(id)", pid: 3)
         }
 
         func activeMounts() async -> [GatewayMountStatus] {
@@ -68,6 +74,13 @@ struct GatewayBoxTests {
 
         _ = await box.unmount(mountPoint: "/Volumes/X")
         #expect(first.unmountCalls == ["/Volumes/X"])
+
+        let attachOutcome = await box.attachNTFS(
+            dislockerFilePath: "/Volumes/MacLocker-X/dislocker-file", readOnly: true)
+        #expect(attachOutcome == .success(mountPoint: "/Volumes/attach-a", pid: 3))
+        #expect(first.attachNTFSCalls.count == 1)
+        #expect(first.attachNTFSCalls[0].path == "/Volumes/MacLocker-X/dislocker-file")
+        #expect(first.attachNTFSCalls[0].readOnly == true)
 
         _ = await box.activeMounts()
         #expect(first.activeMountsCalls == 1)

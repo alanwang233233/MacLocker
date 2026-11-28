@@ -16,11 +16,14 @@ final class FakeProxy: NSObject, MacLockerHelperXPC {
     var probeResult = XPCProbeResult(items: [])
     var mountResponse = XPCMountResponse(ok: false, mountPoint: nil, dislockerPID: nil, errorMessage: "未配置")
     var unmountResponse = XPCMountResponse(ok: false, mountPoint: nil, dislockerPID: nil, errorMessage: "未配置")
+    var attachNTFSResponse = XPCMountResponse(ok: false, mountPoint: nil, dislockerPID: nil, errorMessage: "未配置")
     var mountStatuses: [Any] = []
 
     private(set) var lastProbeRequest: XPCProbeRequest?
     private(set) var lastMountRequest: XPCMountRequest?
     private(set) var lastUnmountPoint: String?
+    private(set) var lastAttachNTFSPath: String?
+    private(set) var lastAttachNTFSReadOnly: Bool?
 
     func probeDevices(_ request: XPCProbeRequest, reply: @escaping (XPCProbeResult) -> Void) {
         lastProbeRequest = request
@@ -40,7 +43,9 @@ final class FakeProxy: NSObject, MacLockerHelperXPC {
     func attachNTFS(
         _ dislockerFilePath: String, readOnly: Bool,
         reply: @escaping (XPCMountResponse) -> Void) {
-        reply(unmountResponse)
+        lastAttachNTFSPath = dislockerFilePath
+        lastAttachNTFSReadOnly = readOnly
+        reply(attachNTFSResponse)
     }
 
     func activeMounts(reply: @escaping (NSArray) -> Void) {
@@ -232,5 +237,53 @@ struct HelperClientTests {
 
         #expect(items.count == 1)
         #expect(items[0].errorMessage == "无法连接特权 Helper")
+    }
+
+    // MARK: - attachNTFS
+
+    @Test("attachNTFS 成功：响应映射 success（mountPoint 有值，pid 为 nil）")
+    func attachNTFSSuccessMapsOutcome() async {
+        let proxy = FakeProxy()
+        proxy.attachNTFSResponse = XPCMountResponse(
+            ok: true, mountPoint: "/Volumes/加密盘", dislockerPID: nil,
+            errorMessage: "另挂载了 /Volumes/Data One")
+        let client = Self.makeClient(FakeConnection(proxy: proxy))
+
+        let outcome = await client.attachNTFS(
+            dislockerFilePath: "/Volumes/MacLocker-X/dislocker-file", readOnly: true)
+
+        #expect(outcome.ok)
+        #expect(outcome.mountPoint == "/Volumes/加密盘")
+        #expect(outcome.pid == nil)
+        #expect(outcome.errorMessage == "另挂载了 /Volumes/Data One")
+        #expect(proxy.lastAttachNTFSPath == "/Volumes/MacLocker-X/dislocker-file")
+        #expect(proxy.lastAttachNTFSReadOnly == true)
+    }
+
+    @Test("attachNTFS 失败：errorMessage 透传")
+    func attachNTFSFailurePropagatesMessage() async {
+        let proxy = FakeProxy()
+        proxy.attachNTFSResponse = XPCMountResponse(
+            ok: false, mountPoint: nil, dislockerPID: nil,
+            errorMessage: "hdiutil attach 失败（退出码 91）")
+        let client = Self.makeClient(FakeConnection(proxy: proxy))
+
+        let outcome = await client.attachNTFS(dislockerFilePath: "/x/dislocker-file", readOnly: false)
+
+        #expect(!outcome.ok)
+        #expect(outcome.errorMessage == "hdiutil attach 失败（退出码 91）")
+        #expect(proxy.lastAttachNTFSReadOnly == false)
+    }
+
+    @Test("连接工厂返回 nil → attachNTFS failure「无法连接特权 Helper」")
+    func attachNTFSWithNilConnectionFactoryFails() async {
+        let client = HelperClient(
+            connectionFactory: { nil },
+            registrationChecker: FakeRegistrationChecker(registered: true))
+
+        let outcome = await client.attachNTFS(dislockerFilePath: "/x/dislocker-file", readOnly: true)
+
+        #expect(!outcome.ok)
+        #expect(outcome.errorMessage == "无法连接特权 Helper")
     }
 }

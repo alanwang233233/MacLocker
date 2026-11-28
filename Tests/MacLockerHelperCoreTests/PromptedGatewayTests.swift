@@ -473,3 +473,77 @@ struct PromptedRegistryTests {
         #expect(gateway.modeDescription == "管理员授权（逐次）")
     }
 }
+
+// MARK: - attachNTFS
+
+@Suite
+struct PromptedGatewayAttachNTFSTests {
+
+    @Test("attachNTFS 成功：脚本含 hdiutil 参数与 -readonly，输出解析卷路径映射 success")
+    func attachNTFSSuccessParsesVolumePath() async {
+        let shell = FakeShell(result: (
+            0,
+            "/dev/disk10\t\t+\n/Volumes/加密盘\tUUID\tfile 1\n"
+        ))
+        let gateway = PromptedGateway(
+            shell: shell, sectorReader: FakeSectorReader(handler: { _ in Data() }),
+            mountRoot: "/Volumes")
+
+        let outcome = await gateway.attachNTFS(
+            dislockerFilePath: "/Volumes/MacLocker-X/dislocker-file", readOnly: true)
+
+        #expect(outcome.ok)
+        #expect(outcome.mountPoint == "/Volumes/加密盘")
+        #expect(outcome.pid == -1)
+        let script = shell.scripts[0]
+        #expect(script.contains("do shell script"))
+        #expect(script.contains("with administrator privileges"))
+        #expect(script.contains("hdiutil attach"))
+        #expect(script.contains("-imagekey diskimage-class=CRawDiskImage"))
+        #expect(script.contains("-nobrowse"))
+        #expect(script.contains("-readonly"))
+        #expect(script.contains("'/Volumes/MacLocker-X/dislocker-file'"))
+    }
+
+    @Test("attachNTFS：readOnly=false 时脚本不含 -readonly")
+    func attachNTFSWritableScriptOmitsReadonlyFlag() async {
+        let shell = FakeShell(result: (0, "/Volumes/X\tUUID\tfile 1\n"))
+        let gateway = PromptedGateway(
+            shell: shell, sectorReader: FakeSectorReader(handler: { _ in Data() }),
+            mountRoot: "/Volumes")
+
+        _ = await gateway.attachNTFS(
+            dislockerFilePath: "/Volumes/MacLocker-X/dislocker-file", readOnly: false)
+
+        #expect(!shell.scripts[0].contains("-readonly"))
+    }
+
+    @Test("attachNTFS：osascript 非零退出 → failure 带退出码与输出")
+    func attachNTFSNonZeroExitFailsWithDetail() async {
+        let shell = FakeShell(result: (1, "hdiutil: attach failed - no mountable file systems"))
+        let gateway = PromptedGateway(
+            shell: shell, sectorReader: FakeSectorReader(handler: { _ in Data() }),
+            mountRoot: "/Volumes")
+
+        let outcome = await gateway.attachNTFS(
+            dislockerFilePath: "/x/dislocker-file", readOnly: true)
+
+        #expect(!outcome.ok)
+        #expect(outcome.errorMessage?.contains("退出码 1") == true)
+        #expect(outcome.errorMessage?.contains("hdiutil: attach failed") == true)
+    }
+
+    @Test("attachNTFS：退出码 0 但无 /Volumes 行 → failure「未挂出 NTFS 卷」")
+    func attachNTFSNoVolumeLinesFails() async {
+        let shell = FakeShell(result: (0, "/dev/disk10\t\t+\n"))
+        let gateway = PromptedGateway(
+            shell: shell, sectorReader: FakeSectorReader(handler: { _ in Data() }),
+            mountRoot: "/Volumes")
+
+        let outcome = await gateway.attachNTFS(
+            dislockerFilePath: "/x/dislocker-file", readOnly: true)
+
+        #expect(!outcome.ok)
+        #expect(outcome.errorMessage?.contains("未挂出 NTFS 卷") == true)
+    }
+}
