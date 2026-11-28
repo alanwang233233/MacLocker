@@ -133,4 +133,17 @@ DaemonFileLog.shared.write("daemon starting, listening on \(HelperCoreInfo.helpe
 let listener = NSXPCListener(machServiceName: HelperCoreInfo.helperMachServiceName)
 listener.delegate = ConnectionGate(configuration: .production())
 listener.resume()
+// 端点交接：BTM 托管端点不把连接投递给本监听器的 delegate（本机实测）。
+// 因此把 listener.endpoint 归档到固定文件，客户端读取后直连本端口。
+// 注意：若 check-in 失败（端口不存在），此处 SIGILL——launchd 会按需重启本进程，
+// daemon.log 会留下崩溃前的最后一条日志，即可判定 check-in 状态。
+do {
+    let endpoint = listener.endpoint
+    let data = try NSKeyedArchiver.archivedData(
+        withRootObject: endpoint, requiringSecureCoding: true)
+    try HelperEndpointStore.publishArchived(data, to: HelperEndpointStore.productionPath)
+    DaemonFileLog.shared.write("endpoint published to \(HelperEndpointStore.productionPath)")
+} catch {
+    DaemonFileLog.shared.write("endpoint publish failed: \(error)")
+}
 dispatchMain()
