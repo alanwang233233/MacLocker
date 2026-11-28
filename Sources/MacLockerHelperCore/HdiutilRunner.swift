@@ -146,6 +146,18 @@ public final class HdiutilAttacher {
         return HdiutilOutputParser.volumePaths(fromOutput: output)
     }
 
+    /// 从 `hdiutil info -plist` 找到 image-path == dislockerFilePath 的镜像
+    /// 已挂载出的卷路径（按出现顺序；无匹配 → []，plist 损坏 → []）。
+    /// info 非零退出 → 抛 detachFailed(退出码)。
+    /// 供 attachNTFS 幂等短路使用：已挂出卷时不再重复 attach。
+    public func attachedVolumePaths(forDislockerFile path: String) throws -> [String] {
+        let (code, output) = executor.run(arguments: ["info", "-plist"])
+        guard code == 0 else {
+            throw HdiutilDetachError.detachFailed(exitCode: code)
+        }
+        return Self.mountPoints(fromInfoPlistOutput: output, matchingImagePath: path)
+    }
+
     /// detach 由指定 dislocker-file 经 hdiutil attach 挂出的 NTFS 卷：
     /// `hdiutil info -plist` → 解析出 image-path 匹配镜像的全部 mount-point →
     /// 逐个 `hdiutil detach <path>`。返回被 detach 的挂载点（按出现顺序）。
