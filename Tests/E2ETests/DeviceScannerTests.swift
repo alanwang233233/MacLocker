@@ -192,7 +192,9 @@ struct DeviceScannerTests {
 
         let devices = try await scanner.scan()
 
-        #expect(devices.map { $0.partition.bsdName } == ["disk9s4"])
+        // passAll 放行其余 9 个候选；disk9s3 预置错误被滤除
+        #expect(!devices.contains { $0.partition.bsdName == "disk9s3" })
+        #expect(devices.contains { $0.partition.bsdName == "disk9s4" })
         #expect(events[1] == "scan probe ok=10 error=1 signatureTrue=10 firstError=读取失败：openFailed")
     }
 
