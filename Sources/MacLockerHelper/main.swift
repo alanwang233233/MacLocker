@@ -30,7 +30,9 @@ final class ConnectionGate: NSObject, NSXPCListenerDelegate {
                 for: #selector(MacLockerHelperXPC.activeMounts(reply:)),
                 argumentIndex: 0, ofReply: true)
             newConnection.exportedInterface = interface
-            newConnection.exportedObject = HelperEngine(
+            // 经 AsyncEngineBox 派发到专用串行队列：同步引擎调用不再阻塞
+            // 连接队列（否则 listener 停止接受新连接，后续调用排队超时）。
+            let engine = HelperEngine(
                 configuration: configuration,
                 sectorReader: FileSectorReader(),
                 launcher: DislockerLauncher(
@@ -38,6 +40,7 @@ final class ConnectionGate: NSObject, NSXPCListenerDelegate {
                 registry: MountRegistry(),
                 mdutilRunner: FixedExecutableRunner(executablePath: "/usr/bin/mdutil"),
                 umountRunner: FixedExecutableRunner(executablePath: "/sbin/umount"))
+            newConnection.exportedObject = AsyncEngineBox(engine: engine)
             newConnection.resume()
             return true
         }
