@@ -64,26 +64,6 @@ struct HdiutilOutputParserTests {
 
 // MARK: - HdiutilAttacher
 
-/// 记录参数并回预置 (退出码, 输出) 的 hdiutil 进程替身。
-final class FakeHdiutilExecutor: HdiutilProcessExecuting, @unchecked Sendable {
-    private let lock = NSLock()
-    private let result: (code: Int32, out: String)
-    private var _calls: [[String]] = []
-
-    var calls: [[String]] {
-        lock.withLock { _calls }
-    }
-
-    init(result: (code: Int32, out: String)) {
-        self.result = result
-    }
-
-    func run(arguments: [String]) -> (code: Int32, out: String) {
-        lock.withLock { _calls.append(arguments) }
-        return result
-    }
-}
-
 @Suite("HdiutilAttacher")
 struct HdiutilAttacherTests {
 

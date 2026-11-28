@@ -495,4 +495,112 @@ struct HelperEngineTests {
 
         #expect(spawner.spawnCalls.first?.logFile == nil)
     }
+
+    // MARK: - attachNTFS
+
+    /// 构造注入假 hdiutil executor 的 engine（attachNTFS 专用）。
+    private func makeAttachEngine(
+        executor: HdiutilProcessExecuting
+    ) -> HelperEngine {
+        let launcher = DislockerLauncher(
+            spawner: RecordingSpawner(), observer: StubObserver(filePresent: true))
+        return HelperEngine(
+            configuration: HelperConfiguration(
+                dislockerPath: "/usr/bin/dislocker", mountRoot: "/Volumes",
+                connectionCodeRequirement: "identifier \"com.alanwang.MacLocker\""),
+            sectorReader: StubSectorReader(result: .success(Data())),
+            launcher: launcher,
+            registry: MountRegistry(),
+            hdiutilExecutor: executor)
+    }
+
+    @Test("attachNTFS：文件存在且 executor 成功 → ok=true，mountPoint=首个卷路径")
+    func attachNTFSSuccessReturnsFirstVolume() throws {
+        let executor = FakeHdiutilExecutor(
+            result: (0, "/Volumes/加密盘\tUUID\tfile 1\n"))
+        let engine = makeAttachEngine(executor: executor)
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dislocker-file-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: file.path, contents: Data())
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        var reply: XPCMountResponse?
+        engine.attachNTFS(file.path, readOnly: true) { reply = $0 }
+
+        #expect(reply?.ok == true)
+        #expect(reply?.mountPoint == "/Volumes/加密盘")
+        #expect(reply?.dislockerPID == nil)
+        #expect(reply?.errorMessage == nil)
+        #expect(executor.calls[0].last == file.path)
+    }
+
+    @Test("attachNTFS：多卷成功 → mountPoint=首个，errorMessage 附注其余卷")
+    func attachNTFSMultiVolumeNotesExtraVolumes() throws {
+        let executor = FakeHdiutilExecutor(
+            result: (0, "/Volumes/加密盘\tUUID\tfile 1\n/Volumes/Data One\tUUID\tfile 2\n"))
+        let engine = makeAttachEngine(executor: executor)
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dislocker-file-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: file.path, contents: Data())
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        var reply: XPCMountResponse?
+        engine.attachNTFS(file.path, readOnly: false) { reply = $0 }
+
+        #expect(reply?.ok == true)
+        #expect(reply?.mountPoint == "/Volumes/加密盘")
+        #expect(reply?.errorMessage == "另挂载了 /Volumes/Data One")
+    }
+
+    @Test("attachNTFS：文件不存在 → ok=false「dislocker-file 不存在」且不触碰 executor")
+    func attachNTFSMissingFileFailsWithoutAttach() {
+        let executor = FakeHdiutilExecutor(result: (0, ""))
+        let engine = makeAttachEngine(executor: executor)
+        let missing = "/tmp/maclocker-tests-\(UUID().uuidString)/dislocker-file"
+
+        var reply: XPCMountResponse?
+        engine.attachNTFS(missing, readOnly: true) { reply = $0 }
+
+        #expect(reply?.ok == false)
+        #expect(reply?.mountPoint == nil)
+        #expect(reply?.errorMessage == "dislocker-file 不存在")
+        #expect(executor.calls.isEmpty)
+    }
+
+    @Test("attachNTFS：executor 非零退出 → ok=false errorMessage 带退出码")
+    func attachNTFSNonZeroExitFailsWithCode() throws {
+        let executor = FakeHdiutilExecutor(result: (91, ""))
+        let engine = makeAttachEngine(executor: executor)
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dislocker-file-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: file.path, contents: Data())
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        var reply: XPCMountResponse?
+        engine.attachNTFS(file.path, readOnly: true) { reply = $0 }
+
+        #expect(reply?.ok == false)
+        #expect(reply?.mountPoint == nil)
+        #expect(reply?.errorMessage?.contains("91") == true)
+    }
+}
+
+/// HdiutilProcessExecuting 替身（HelperEngineTests attachNTFS 用）。
+final class FakeHdiutilExecutor: HdiutilProcessExecuting, @unchecked Sendable {
+    private let lock = NSLock()
+    private let result: (code: Int32, out: String)
+    private var _calls: [[String]] = []
+
+    var calls: [[String]] {
+        lock.withLock { _calls }
+    }
+
+    init(result: (code: Int32, out: String)) {
+        self.result = result
+    }
+
+    func run(arguments: [String]) -> (code: Int32, out: String) {
+        lock.withLock { _calls.append(arguments) }
+        return result
+    }
 }
