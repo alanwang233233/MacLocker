@@ -27,6 +27,12 @@ struct MainWindowView: View {
                 List(env.listModel.devices) { device in
                     DeviceRowView(
                         device: device,
+                        isBusy: {
+                            if case .alreadyMounted(let point) = device.state {
+                                return env.inFlightMountPoints.contains(point)
+                            }
+                            return false
+                        }(),
                         onDecrypt: { env.pendingDevice = device },
                         onDisconnect: { Task { await env.unmount(device) } },
                         onOpenMountPoint: {
@@ -214,6 +220,8 @@ struct EmptyStateView: View {
 
 struct DeviceRowView: View {
     let device: BitLockerDevice
+    /// 该设备的解密挂载点正在执行 unmount / 挂载 NTFS——禁用按钮并显示进度。
+    var isBusy: Bool = false
     let onDecrypt: () -> Void
     let onDisconnect: () -> Void
     let onOpenMountPoint: () -> Void
@@ -282,6 +290,16 @@ struct DeviceRowView: View {
                 .accessibilityLabel("解密磁盘 \(device.partition.bsdName)")
         case .alreadyMounted:
             HStack(spacing: 8) {
+                if isBusy {
+                    HStack(spacing: 4) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel("正在处理")
+                        Text("正在处理…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Button("断开") { onDisconnect() }
                     .accessibilityLabel("断开挂载")
                 Button("打开目录") { onOpenMountPoint() }
@@ -289,6 +307,7 @@ struct DeviceRowView: View {
                 Button("挂载 NTFS") { onMountNTFS() }
                     .accessibilityLabel("挂载 NTFS 卷")
             }
+            .disabled(isBusy)
         }
     }
 }
