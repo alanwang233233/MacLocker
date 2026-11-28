@@ -1,6 +1,91 @@
 import Foundation
 import MacLockerCore
 import MacLockerHelperCore
+import Security
+
+// MARK: - 连接校验门（launchd daemon 生产路径，不经单测覆盖；见 T2.4 报告）
+
+/// 校验 XPC 客户端签名：pid → SecCode → identifier 白名单 + SecRequirement 合法性。
+final class ConnectionGate: NSObject, NSXPCListenerDelegate {
+    private let configuration: HelperConfiguration
+    /// 连接决策日志（文件：/Library/Logs/MacLocker/daemon.log，本机 os_log 不落存储）。
+    private let log = DaemonFileLog.shared
+
+    init(configuration: HelperConfiguration) {
+        self.configuration = configuration
+        super.init()
+    }
+
+    func listener(
+        _ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection
+    ) -> Bool {
+        guard let reason = rejectionReason(connection: newConnection) else {
+            log.write("connection accepted pid=\(newConnection.processIdentifier)")
+            let interface = NSXPCInterface(with: MacLockerHelperXPC.self)
+            // activeMounts 经 NSArray 通道回传自定义消息类，须显式扩白名单。
+            // 该 API 的 Swift 签名收 Set<AnyHashable>，而类元类型无法直接入 Swift 集合，
+            // 只能经 NSSet 桥接（此处强转确定性成功，非可空解包）。
+            interface.setClasses(
+                NSSet(array: [NSArray.self, XPCMountStatus.self]) as! Set<AnyHashable>,
+                for: #selector(MacLockerHelperXPC.activeMounts(reply:)),
+                argumentIndex: 0, ofReply: true)
+            newConnection.exportedInterface = interface
+            newConnection.exportedObject = HelperEngine(
+                configuration: configuration,
+                sectorReader: FileSectorReader(),
+                launcher: DislockerLauncher(
+                    spawner: PosixProcessSpawner(), observer: FileSystemMountObserver()),
+                registry: MountRegistry(),
+                mdutilRunner: FixedExecutableRunner(executablePath: "/usr/bin/mdutil"),
+                umountRunner: FixedExecutableRunner(executablePath: "/sbin/umount"))
+            newConnection.resume()
+            return true
+        }
+        log.write("connection rejected pid=\(newConnection.processIdentifier) reason=\(reason)")
+        newConnection.invalidate()
+        return false
+    }
+
+    /// 返回拒绝原因；nil = 通过。
+    private func rejectionReason(connection: NSXPCConnection) -> String? {
+        let pid = connection.processIdentifier
+        guard pid > 0 else { return "no pid" }
+
+        var code: SecCode?
+        let attributes = [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess,
+            let code
+        else { return "SecCodeCopyGuestWithAttributes failed" }
+
+        // identifier 白名单（动态 code → static code 后取签名信息）
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess,
+            let staticCode
+        else { return "SecCodeCopyStaticCode failed" }
+        var info: CFDictionary?
+        guard
+            SecCodeCopySigningInformation(
+                staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info)
+                == errSecSuccess,
+            let info,
+            let identifier = (info as? [String: Any])?[kSecCodeInfoIdentifier as String]
+                as? String
+        else { return "signing info unavailable" }
+        guard identifier == "com.alanwang.MacLocker"
+        else { return "identifier mismatch: \(identifier)" }
+
+        // SecRequirement 校验（生产 requirement；本地调试可经环境变量覆盖）
+        var requirement: SecRequirement?
+        guard
+            SecRequirementCreateWithString(
+                configuration.connectionCodeRequirement as CFString, [], &requirement)
+                == errSecSuccess,
+            let requirement
+        else { return "requirement parse failed" }
+        let status = SecCodeCheckValidity(code, [], requirement)
+        return status == errSecSuccess ? nil : "validity failed: \(status)"
+    }
+}
 
 // MARK: - self-test JSON 输出（手工拼接；仅转义 \ 与 "）
 
@@ -45,102 +130,12 @@ if let selfTestIndex = arguments.firstIndex(of: "--self-test") {
     }
 }
 
-// launchd daemon 模式：文件 IPC 服务（BTM 托管端点不投递 NSXPCListener 连接，
-// 故改用轮询文件通道——请求/响应均为 JSON，见 FileIpcTypes）。
-DaemonFileLog.shared.write("daemon starting, file ipc at \(HelperService.ipcDirectoryPath)")
-let engine = HelperEngine(
-    configuration: .production(),
-    sectorReader: FileSectorReader(),
-    launcher: DislockerLauncher(
-        spawner: PosixProcessSpawner(), observer: FileSystemMountObserver()),
-    registry: MountRegistry(),
-    mdutilRunner: FixedExecutableRunner(executablePath: "/usr/bin/mdutil"),
-    umountRunner: FixedExecutableRunner(executablePath: "/sbin/umount"))
-
-/// 引擎适配：文件请求 → XPC 消息类型 → 引擎同步调用 → 文件响应。
-func handle(_ request: FileIpcRequest) async -> FileIpcResponse {
-    var response = FileIpcResponse(id: request.id)
-    let semaphore = DispatchSemaphore(value: 0)
-    switch request.op {
-    case .helperVersion:
-        response.version = HelperCoreInfo.version
-    case .probe:
-        let probeRequest = XPCProbeRequest(devicePaths: request.devicePaths ?? [])
-        engine.probeDevices(probeRequest) { result in
-            response.probeItems = result.items.map {
-                FileIpcProbeItem(devicePath: $0.devicePath,
-                                 hasBitLockerSignature: $0.hasBitLockerSignature,
-                                 errorMessage: $0.errorMessage)
-            }
-            semaphore.signal()
-        }
-        semaphore.wait()
-    case .mount:
-        guard let devicePath = request.devicePath else {
-            response.mountOk = false
-            response.errorMessage = "请求缺少 devicePath"
-            break
-        }
-        let credentials: XPCCredentials
-        if let recoveryKey = request.recoveryKey {
-            credentials = XPCCredentials(kind: .recoveryKey, secret: recoveryKey)
-        } else {
-            credentials = XPCCredentials(kind: .userPassword, secret: request.password ?? "")
-        }
-        let mountRequest = XPCMountRequest(
-            devicePath: devicePath, credentials: credentials,
-            readOnly: request.readOnly ?? true,
-            labelHint: request.labelHint ?? "", bsdName: request.bsdName ?? "")
-        engine.mount(mountRequest) { result in
-            response.mountOk = result.ok
-            response.mountPoint = result.mountPoint
-            response.pid = result.dislockerPID
-            response.errorMessage = result.errorMessage
-            semaphore.signal()
-        }
-        semaphore.wait()
-    case .unmount:
-        guard let mountPoint = request.mountPoint else {
-            response.mountOk = false
-            response.errorMessage = "请求缺少 mountPoint"
-            break
-        }
-        engine.unmount(mountPoint) { result in
-            response.mountOk = result.ok
-            response.mountPoint = result.mountPoint
-            response.pid = result.dislockerPID
-            response.errorMessage = result.errorMessage
-            semaphore.signal()
-        }
-        semaphore.wait()
-    case .attachNTFS:
-        guard let filePath = request.dislockerFilePath else {
-            response.mountOk = false
-            response.errorMessage = "请求缺少 dislockerFilePath"
-            break
-        }
-        engine.attachNTFS(filePath, readOnly: request.readOnly ?? true) { result in
-            response.mountOk = result.ok
-            response.mountPoint = result.mountPoint
-            response.pid = result.dislockerPID
-            response.errorMessage = result.errorMessage
-            semaphore.signal()
-        }
-        semaphore.wait()
-    case .activeMounts:
-        engine.activeMounts { statuses in
-            response.activeMounts = (statuses as? [XPCMountStatus])?.map {
-                FileIpcMountStatus(mountPoint: $0.mountPoint, devicePath: $0.devicePath,
-                                   pid: $0.pid, readOnly: $0.readOnly)
-            }
-            semaphore.signal()
-        }
-        semaphore.wait()
-    }
-    return response
-}
-
-let fileIpcServer = FileIpcServer(directory: HelperService.ipcDirectoryPath,
-                                  handler: handle)
-fileIpcServer.start()
+// launchd daemon 模式：mach service 监听 + 签名校验 + XPC 引擎导出。
+// 经典安装（plist 物理在 /Library/LaunchDaemons）才被 NSXPCListener(machServiceName:)
+// 承诺投递连接；BTM Submitted job 不投递（见 ClassicDaemonSupport 与分支文档）。
+DaemonFileLog.shared.write(
+    "daemon starting, mach service \(HelperCoreInfo.helperMachServiceName)")
+let listener = NSXPCListener(machServiceName: HelperCoreInfo.helperMachServiceName)
+listener.delegate = ConnectionGate(configuration: .production())
+listener.resume()
 dispatchMain()
