@@ -160,7 +160,7 @@ final class AppEnvironment: ObservableObject {
             "scan done phase=\(listModel.phase) devices=\(listModel.devices.count)")
     }
 
-    /// 断开已挂载的设备（unmount 后刷新列表）。
+    /// 断开已挂载的设备（unmount 后刷新列表）。失败写入 ntfsMountMessage（UI 横幅可见）。
     func unmount(_ device: BitLockerDevice) async {
         guard case .alreadyMounted(let mountPoint) = device.state else { return }
         let outcome = await gateway.unmount(mountPoint: mountPoint)

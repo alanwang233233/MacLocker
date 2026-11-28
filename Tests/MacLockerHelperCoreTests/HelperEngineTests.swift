@@ -129,7 +129,8 @@ struct HelperEngineTests {
         spawner: ProcessSpawner,
         observer: MountPointObserving,
         readinessTimeout: TimeInterval = 1,
-        dislockerLogFile: String? = nil
+        dislockerLogFile: String? = nil,
+        hdiutilExecutor: (any HdiutilProcessExecuting)? = nil
     ) -> (HelperEngine, MountRegistry) {
         let registry = MountRegistry()
         let launcher = DislockerLauncher(
@@ -143,7 +144,8 @@ struct HelperEngineTests {
                 dislockerLogFile: dislockerLogFile),
             sectorReader: reader,
             launcher: launcher,
-            registry: registry)
+            registry: registry,
+            hdiutilExecutor: hdiutilExecutor)
         return (engine, registry)
     }
 
@@ -373,8 +375,31 @@ struct HelperEngineTests {
         engine.unmount("\(root)/MacLocker-Backup") { reply = $0 }
 
         #expect(reply?.ok == false)
-        #expect(reply?.errorMessage == "终止解密进程失败")
+        #expect(reply?.errorMessage == "卷正被占用——请先关闭正在使用该卷的窗口后重试")
         #expect(registry.record(at: "\(root)/MacLocker-Backup") != nil)
+    }
+
+    @Test("unmount：detach NTFS 失败 → 失败详情透传到 errorMessage")
+    func unmountSurfacesDetachFailureDetail() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let spawner = RecordingSpawner()
+        let (engine, registry) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: spawner, observer: StubObserver(filePresent: true),
+            readinessTimeout: 0.05,
+            hdiutilExecutor: FailingHdiutilExecutor())
+        engine.mount(makeRequest()) { _ in }
+        // detach 的门控基于真实文件系统存在性——创建实体文件使其成立
+        let dislockerFile = "\(root)/MacLocker-Backup/dislocker-file"
+        try? FileManager.default.createFile(atPath: dislockerFile, contents: Data())
+        defer { try? FileManager.default.removeItem(atPath: dislockerFile) }
+
+        var reply: XPCMountResponse?
+        engine.unmount("\(root)/MacLocker-Backup") { reply = $0 }
+
+        #expect(reply?.ok == false)
+        #expect(reply?.errorMessage?.contains("NTFS 卷正被占用") == true)
     }
 
     // MARK: - activeMounts / helperVersion
@@ -791,3 +816,11 @@ func hdiutilInfoPlistOutput(
         fromPropertyList: ["images": imagesArray], format: .xml, options: 0)
     return String(data: data, encoding: .utf8)!
 }
+
+/// detach 恒失败的假 hdiutil 执行器（测试 detach 失败透传）。
+final class FailingHdiutilExecutor: HdiutilProcessExecuting {
+    func run(arguments: [String]) -> (code: Int32, out: String) {
+        (16, "hdiutil: detach failed - device busy")
+    }
+}
+
