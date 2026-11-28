@@ -2,12 +2,15 @@ import Foundation
 import MacLockerCore
 import MacLockerHelperCore
 import Security
+import os
 
 // MARK: - 连接校验门（launchd daemon 生产路径，不经单测覆盖；见 T2.4 报告）
 
 /// 校验 XPC 客户端签名：pid → SecCode → identifier 白名单 + SecRequirement 合法性。
 final class ConnectionGate: NSObject, NSXPCListenerDelegate {
     private let configuration: HelperConfiguration
+    /// 连接决策日志（unified log，`log show --predicate 'process == "MacLockerHelper"'` 可查）。
+    private let log = Logger(subsystem: "com.alanwang.MacLocker.helper", category: "gate")
 
     init(configuration: HelperConfiguration) {
         self.configuration = configuration
@@ -17,45 +20,47 @@ final class ConnectionGate: NSObject, NSXPCListenerDelegate {
     func listener(
         _ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection
     ) -> Bool {
-        guard validate(connection: newConnection) else {
-            newConnection.invalidate()
-            return false
+        guard let reason = rejectionReason(connection: newConnection) else {
+            log.info("connection accepted pid=\(newConnection.processIdentifier)")
+            let interface = NSXPCInterface(with: MacLockerHelperXPC.self)
+            // activeMounts 经 NSArray 通道回传自定义消息类，须显式扩白名单。
+            // 该 API 的 Swift 签名收 Set<AnyHashable>，而类元类型无法直接入 Swift 集合，
+            // 只能经 NSSet 桥接（此处强转确定性成功，非可空解包）。
+            interface.setClasses(
+                NSSet(array: [NSArray.self, XPCMountStatus.self]) as! Set<AnyHashable>,
+                for: #selector(MacLockerHelperXPC.activeMounts(reply:)),
+                argumentIndex: 0, ofReply: true)
+            newConnection.exportedInterface = interface
+            newConnection.exportedObject = HelperEngine(
+                configuration: configuration,
+                sectorReader: FileSectorReader(),
+                launcher: DislockerLauncher(
+                    spawner: PosixProcessSpawner(), observer: FileSystemMountObserver()),
+                registry: MountRegistry())
+            newConnection.resume()
+            return true
         }
-
-        let interface = NSXPCInterface(with: MacLockerHelperXPC.self)
-        // activeMounts 经 NSArray 通道回传自定义消息类，须显式扩白名单。
-        // 该 API 的 Swift 签名收 Set<AnyHashable>，而类元类型无法直接入 Swift 集合，
-        // 只能经 NSSet 桥接（此处强转确定性成功，非可空解包）。
-        interface.setClasses(
-            NSSet(array: [NSArray.self, XPCMountStatus.self]) as! Set<AnyHashable>,
-            for: #selector(MacLockerHelperXPC.activeMounts(reply:)),
-            argumentIndex: 0, ofReply: true)
-        newConnection.exportedInterface = interface
-        newConnection.exportedObject = HelperEngine(
-            configuration: configuration,
-            sectorReader: FileSectorReader(),
-            launcher: DislockerLauncher(
-                spawner: PosixProcessSpawner(), observer: FileSystemMountObserver()),
-            registry: MountRegistry())
-        newConnection.resume()
-        return true
+        log.error("connection rejected pid=\(newConnection.processIdentifier) reason=\(reason, privacy: .public)")
+        newConnection.invalidate()
+        return false
     }
 
-    private func validate(connection: NSXPCConnection) -> Bool {
+    /// 返回拒绝原因；nil = 通过。
+    private func rejectionReason(connection: NSXPCConnection) -> String? {
         let pid = connection.processIdentifier
-        guard pid > 0 else { return false }
+        guard pid > 0 else { return "no pid" }
 
         var code: SecCode?
         let attributes = [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary
         guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess,
             let code
-        else { return false }
+        else { return "SecCodeCopyGuestWithAttributes failed" }
 
         // identifier 白名单（动态 code → static code 后取签名信息）
         var staticCode: SecStaticCode?
         guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess,
             let staticCode
-        else { return false }
+        else { return "SecCodeCopyStaticCode failed" }
         var info: CFDictionary?
         guard
             SecCodeCopySigningInformation(
@@ -63,9 +68,10 @@ final class ConnectionGate: NSObject, NSXPCListenerDelegate {
                 == errSecSuccess,
             let info,
             let identifier = (info as? [String: Any])?[kSecCodeInfoIdentifier as String]
-                as? String,
-            identifier == "com.alanwang.MacLocker"
-        else { return false }
+                as? String
+        else { return "signing info unavailable" }
+        guard identifier == "com.alanwang.MacLocker"
+        else { return "identifier mismatch: \(identifier)" }
 
         // SecRequirement 校验（生产 requirement；本地调试可经环境变量覆盖）
         var requirement: SecRequirement?
@@ -74,8 +80,9 @@ final class ConnectionGate: NSObject, NSXPCListenerDelegate {
                 configuration.connectionCodeRequirement as CFString, [], &requirement)
                 == errSecSuccess,
             let requirement
-        else { return false }
-        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+        else { return "requirement parse failed" }
+        let status = SecCodeCheckValidity(code, [], requirement)
+        return status == errSecSuccess ? nil : "validity failed: \(status)"
     }
 }
 
