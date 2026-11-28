@@ -29,6 +29,9 @@ final class DecryptFlowFakeGateway: @unchecked Sendable, PrivilegedGateway {
 
     func probe(devicePaths: [String]) async -> [GatewayProbeItem] { [] }
     func unmount(mountPoint: String) async -> GatewayMountOutcome { .failure("未实现") }
+    func attachNTFS(dislockerFilePath: String, readOnly: Bool) async -> GatewayMountOutcome {
+        .failure("未实现")
+    }
     func activeMounts() async -> [GatewayMountStatus] { [] }
 }
 
@@ -351,5 +354,8 @@ final class SlowMountGateway: @unchecked Sendable, PrivilegedGateway {
 
     func probe(devicePaths: [String]) async -> [GatewayProbeItem] { [] }
     func unmount(mountPoint: String) async -> GatewayMountOutcome { .failure("未实现") }
+    func attachNTFS(dislockerFilePath: String, readOnly: Bool) async -> GatewayMountOutcome {
+        .failure("未实现")
+    }
     func activeMounts() async -> [GatewayMountStatus] { [] }
 }

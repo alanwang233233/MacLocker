@@ -307,6 +307,24 @@ public final class HelperClient: PrivilegedGateway, @unchecked Sendable {
         }
     }
 
+    public func attachNTFS(
+        dislockerFilePath: String, readOnly: Bool
+    ) async -> GatewayMountOutcome {
+        do {
+            let response: XPCMountResponse = try await rpc { proxy, reply in
+                proxy.attachNTFS(dislockerFilePath, readOnly: readOnly, reply: reply)
+            }
+            if response.ok, let mountPoint = response.mountPoint {
+                return GatewayMountOutcome(
+                    ok: true, mountPoint: mountPoint, pid: nil,
+                    errorMessage: response.errorMessage)
+            }
+            return .failure(response.errorMessage ?? "挂载失败")
+        } catch {
+            return .failure(Self.describe(error))
+        }
+    }
+
     public func activeMounts() async -> [GatewayMountStatus] {
         do {
             let array: NSArray = try await rpc { proxy, reply in

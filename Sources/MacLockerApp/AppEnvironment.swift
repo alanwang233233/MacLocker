@@ -33,7 +33,6 @@ final class AppEnvironment: ObservableObject {
     var gateway: any PrivilegedGateway { gatewayBox }
     let notifier: UNUserNotifier
     let coordinator: NewDiskCoordinator
-    let ntfsMounter: NTFSConvenienceMounter
     let listModel: DeviceListModel
     /// 操作日志（~/Library/Logs/MacLocker/operations.log）——QA 排查挂载失败线索。
     let operationLog: OperationLog
@@ -89,7 +88,6 @@ final class AppEnvironment: ObservableObject {
                 // 经静态 shared 延迟取实例：init 期间捕获 self 尚不合法。
                 Task { @MainActor in AppEnvironment.shared.pendingDevice = device }
             })
-        ntfsMounter = NTFSConvenienceMounter(hdiutil: HdiutilProcessRunner())
     }
 
     // MARK: 生命周期
@@ -186,20 +184,24 @@ final class AppEnvironment: ObservableObject {
     }
 
     /// 手动尝试挂载 NTFS（已挂载设备行上的「挂载 NTFS」按钮）。
-    func mountNTFS(at mountPoint: String) {
+    /// 经网关（root 助手执行 hdiutil attach）——root 属主 FUSE 目录对用户不可读，
+    /// 用户态 hdiutil 无法完成此步骤。
+    func mountNTFS(at mountPoint: String) async {
         let dislockerFile = (mountPoint as NSString).appendingPathComponent("dislocker-file")
-        do {
-            let paths = try ntfsMounter.mountNTFS(dislockerFilePath: dislockerFile)
-            ntfsMountMessage = paths.isEmpty
-                ? "未挂出 NTFS 卷（可能未安装 NTFS 驱动）"
-                : "已挂载 NTFS：\(paths.joined(separator: "、"))"
-            operationLog.append("mount ntfs mountPoint=\(mountPoint) ok=\(!paths.isEmpty)")
-        } catch let error as HdiutilAttachError {
-            ntfsMountMessage = Self.ntfsFailureMessage(error)
-            operationLog.append("mount ntfs fail mountPoint=\(mountPoint): \(Self.ntfsFailureMessage(error))")
-        } catch {
-            ntfsMountMessage = "NTFS 挂载失败：\(error.localizedDescription)"
-            operationLog.append("mount ntfs fail mountPoint=\(mountPoint): \(error.localizedDescription)")
+        let outcome = await gatewayBox.attachNTFS(
+            dislockerFilePath: dislockerFile,
+            readOnly: UserDefaults.standard.bool(forKey: SettingsKeys.readOnlyDefault))
+        if outcome.ok, let mountedPoint = outcome.mountPoint {
+            var message = "已挂载 NTFS：\(mountedPoint)"
+            if let extra = outcome.errorMessage {
+                message += "（\(extra)）"
+            }
+            ntfsMountMessage = message
+            operationLog.append("mount ntfs mountPoint=\(mountPoint) ok=true point=\(mountedPoint)")
+        } else {
+            let failure = outcome.errorMessage ?? "未挂出 NTFS 卷（可能未安装 NTFS 驱动）"
+            ntfsMountMessage = failure
+            operationLog.append("mount ntfs fail mountPoint=\(mountPoint): \(failure)")
         }
     }
 
@@ -208,34 +210,27 @@ final class AppEnvironment: ObservableObject {
         operationLog.append("mount ok mountPoint=\(mountPoint) pid=\(pid)")
         Task {
             await refreshDevices()
-            handleAutoMount(outcome: .success(mountPoint: mountPoint, pid: pid))
+            await handleAutoMount(outcome: .success(mountPoint: mountPoint, pid: pid))
         }
     }
 
-    /// 自动挂载编排：仅当设置开启时对 dislocker-file 调用 mountNTFS，结果写入提示。
-    func handleAutoMount(outcome: GatewayMountOutcome) {
+    /// 自动挂载编排：仅当设置开启时经网关对 dislocker-file 执行 attachNTFS，结果写入提示。
+    func handleAutoMount(outcome: GatewayMountOutcome) async {
         guard UserDefaults.standard.bool(forKey: SettingsKeys.autoMountNTFS),
               let mountPoint = outcome.mountPoint else { return }
         let dislockerFile = (mountPoint as NSString).appendingPathComponent("dislocker-file")
-        do {
-            let paths = try ntfsMounter.mountNTFS(dislockerFilePath: dislockerFile)
-            ntfsMountMessage = paths.isEmpty
-                ? "自动挂载 NTFS：未挂出卷（可能未安装 NTFS 驱动）"
-                : "已自动挂载 NTFS：\(paths.joined(separator: "、"))"
-        } catch let error as HdiutilAttachError {
-            ntfsMountMessage = "自动挂载 NTFS 失败：" + Self.ntfsFailureMessage(error)
-        } catch {
-            ntfsMountMessage = "自动挂载 NTFS 失败：\(error.localizedDescription)"
-        }
-    }
-
-    /// HdiutilAttachError → 用户可读文案。
-    private static func ntfsFailureMessage(_ error: HdiutilAttachError) -> String {
-        switch error {
-        case .hdiutilFailed(let code):
-            return "hdiutil 执行失败（退出码 \(code)），请确认已安装 NTFS 驱动"
-        case .imageNotFound:
-            return "dislocker-file 不存在，解密可能未完成"
+        let attachOutcome = await gatewayBox.attachNTFS(
+            dislockerFilePath: dislockerFile,
+            readOnly: UserDefaults.standard.bool(forKey: SettingsKeys.readOnlyDefault))
+        if attachOutcome.ok, let mountedPoint = attachOutcome.mountPoint {
+            var message = "已自动挂载 NTFS：\(mountedPoint)"
+            if let extra = attachOutcome.errorMessage {
+                message += "（\(extra)）"
+            }
+            ntfsMountMessage = message
+        } else {
+            let failure = attachOutcome.errorMessage ?? "未挂出卷（可能未安装 NTFS 驱动）"
+            ntfsMountMessage = "自动挂载 NTFS 失败：\(failure)"
         }
     }
 }

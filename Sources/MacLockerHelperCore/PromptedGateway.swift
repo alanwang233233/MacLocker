@@ -281,6 +281,38 @@ public final class PromptedGateway: PrivilegedGateway, @unchecked Sendable {
         return commands.joined(separator: "; ")
     }
 
+    // MARK: - attachNTFS
+
+    /// 降级通道的 NTFS 便利挂载：osascript 管理员授权执行
+    /// `hdiutil attach -imagekey diskimage-class=CRawDiskImage -nobrowse [-readonly] <file>`，
+    /// 解析输出取首个 /Volumes 路径。
+    public func attachNTFS(
+        dislockerFilePath: String, readOnly: Bool
+    ) async -> GatewayMountOutcome {
+        var hdiutilArguments = [
+            "attach",
+            "-imagekey", "diskimage-class=CRawDiskImage",
+            "-nobrowse",
+        ]
+        if readOnly {
+            hdiutilArguments.append("-readonly")
+        }
+        hdiutilArguments.append(Self.shellQuoted(dislockerFilePath))
+        let script = Self.appleScriptQuoted("/usr/bin/hdiutil " + hdiutilArguments.joined(separator: " "))
+
+        let (code, output) = await shell.run(script: script)
+        guard code == 0 else {
+            let detail = output.isEmpty ? "" : "：\(output)"
+            return .failure("管理员授权命令失败（退出码 \(code)）\(detail)")
+        }
+        let paths = HdiutilOutputParser.volumePaths(fromOutput: output)
+        guard let mountPoint = paths.first else {
+            return .failure("未挂出 NTFS 卷（可能未安装 NTFS 驱动）")
+        }
+        // 降级模式拿不到 pid，以 -1 占位（见类文档局限说明）。
+        return .success(mountPoint: mountPoint, pid: -1)
+    }
+
     // MARK: - activeMounts
 
     public func activeMounts() async -> [GatewayMountStatus] {

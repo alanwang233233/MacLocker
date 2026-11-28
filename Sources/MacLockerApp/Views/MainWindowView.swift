@@ -36,7 +36,7 @@ struct MainWindowView: View {
                         },
                         onMountNTFS: {
                             if case .alreadyMounted(let point) = device.state {
-                                env.mountNTFS(at: point)
+                                Task { await env.mountNTFS(at: point) }
                             }
                         })
                 }

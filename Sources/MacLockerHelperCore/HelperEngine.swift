@@ -11,15 +11,22 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
     private let sectorReader: RawSectorReader
     private let launcher: DislockerLauncher
     private let registry: MountRegistry
+    /// hdiutil 进程执行器（nil 时懒加载生产实现；测试注入假 executor）。
+    private let hdiutilExecutor: (any HdiutilProcessExecuting)?
+    /// attachNTFS 用的 attach 执行器（懒加载：普通路径不触碰 hdiutil 类型）。
+    private lazy var attacher: HdiutilAttacher = HdiutilAttacher(
+        executor: hdiutilExecutor ?? HdiutilProcessRunner())
 
     public init(
         configuration: HelperConfiguration, sectorReader: RawSectorReader,
-        launcher: DislockerLauncher, registry: MountRegistry
+        launcher: DislockerLauncher, registry: MountRegistry,
+        hdiutilExecutor: (any HdiutilProcessExecuting)? = nil
     ) {
         self.configuration = configuration
         self.sectorReader = sectorReader
         self.launcher = launcher
         self.registry = registry
+        self.hdiutilExecutor = hdiutilExecutor
         super.init()
     }
 
@@ -95,6 +102,42 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
             launcher.terminate(pid: orphanPid)
             cleanupFailedMountPoint(timedOutPoint)
             reply(failureResponse("解密超时：密码可能不正确或磁盘无响应"))
+        }
+    }
+
+    // MARK: - attachNTFS
+
+    /// NTFS 便利挂载：对 dislocker 解密产出的 dislocker-file（NTFS 原始镜像）
+    /// 经 hdiutil attach 挂出 /Volumes 卷。必须由 root 助手执行——root 属主
+    /// FUSE 目录对普通用户不可读，用户态执行会在文件存在性检查处误判。
+    public func attachNTFS(
+        _ dislockerFilePath: String, readOnly: Bool,
+        reply: @escaping (XPCMountResponse) -> Void
+    ) {
+        Self.callLog.write("attachNTFS file=\(dislockerFilePath) readOnly=\(readOnly)")
+        guard FileManager.default.fileExists(atPath: dislockerFilePath) else {
+            reply(failureResponse("dislocker-file 不存在"))
+            return
+        }
+        do {
+            let paths = try attacher.attach(
+                dislockerFilePath: dislockerFilePath, readOnly: readOnly)
+            guard let mountPoint = paths.first else {
+                reply(failureResponse("未挂出 NTFS 卷（可能未安装 NTFS 驱动）"))
+                return
+            }
+            // 单卷：errorMessage 保持 nil；多卷：mountPoint=首个，其余附注进 errorMessage。
+            let extra = paths.count > 1
+                ? "另挂载了 " + paths[1...].joined(separator: "、") : nil
+            reply(XPCMountResponse(
+                ok: true, mountPoint: mountPoint, dislockerPID: nil, errorMessage: extra))
+        } catch let error as HdiutilAttachError {
+            switch error {
+            case .attachFailed(let code):
+                reply(failureResponse("hdiutil attach 失败（退出码 \(code)），请确认已安装 NTFS 驱动"))
+            }
+        } catch {
+            reply(failureResponse("NTFS 挂载失败：\(error)"))
         }
     }
 

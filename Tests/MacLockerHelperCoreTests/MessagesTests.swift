@@ -269,6 +269,9 @@ struct MessagesTests {
             func mount(
                 _ request: XPCMountRequest, reply: @escaping (XPCMountResponse) -> Void) {}
             func unmount(_ mountPoint: String, reply: @escaping (XPCMountResponse) -> Void) {}
+            func attachNTFS(
+                _ dislockerFilePath: String, readOnly: Bool,
+                reply: @escaping (XPCMountResponse) -> Void) {}
             func activeMounts(reply: @escaping (NSArray) -> Void) {}
             func helperVersion(reply: @escaping (String) -> Void) {
                 reply("\(HelperProtocolVersion.current)")

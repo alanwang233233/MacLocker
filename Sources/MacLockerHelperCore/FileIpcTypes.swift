@@ -15,6 +15,7 @@ public enum FileIpcOp: String, Codable, Sendable {
     case probe
     case mount
     case unmount
+    case attachNTFS
     case activeMounts
 }
 
@@ -26,6 +27,8 @@ public struct FileIpcRequest: Codable, Sendable {
     public var devicePaths: [String]?
     /// mount：设备路径。
     public var devicePath: String?
+    /// attachNTFS：dislocker-file 路径。
+    public var dislockerFilePath: String?
     /// mount：凭据（userPassword 或 recoveryKey 二选一）。
     public var password: String?
     public var recoveryKey: String?

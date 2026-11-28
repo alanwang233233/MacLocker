@@ -111,6 +111,20 @@ func handle(_ request: FileIpcRequest) async -> FileIpcResponse {
             semaphore.signal()
         }
         semaphore.wait()
+    case .attachNTFS:
+        guard let filePath = request.dislockerFilePath else {
+            response.mountOk = false
+            response.errorMessage = "请求缺少 dislockerFilePath"
+            break
+        }
+        engine.attachNTFS(filePath, readOnly: request.readOnly ?? true) { result in
+            response.mountOk = result.ok
+            response.mountPoint = result.mountPoint
+            response.pid = result.dislockerPID
+            response.errorMessage = result.errorMessage
+            semaphore.signal()
+        }
+        semaphore.wait()
     case .activeMounts:
         engine.activeMounts { statuses in
             response.activeMounts = (statuses as? [XPCMountStatus])?.map {

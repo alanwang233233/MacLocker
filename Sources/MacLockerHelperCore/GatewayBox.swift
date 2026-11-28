@@ -38,6 +38,13 @@ public final class GatewayBox: PrivilegedGateway, @unchecked Sendable {
         await current().unmount(mountPoint: mountPoint)
     }
 
+    public func attachNTFS(
+        dislockerFilePath: String, readOnly: Bool
+    ) async -> GatewayMountOutcome {
+        await current().attachNTFS(
+            dislockerFilePath: dislockerFilePath, readOnly: readOnly)
+    }
+
     public func activeMounts() async -> [GatewayMountStatus] {
         await current().activeMounts()
     }

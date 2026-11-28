@@ -190,6 +190,26 @@ final class FileIpcProxy: NSObject, MacLockerHelperXPC {
         }
     }
 
+    func attachNTFS(
+        _ dislockerFilePath: String, readOnly: Bool,
+        reply: @escaping (XPCMountResponse) -> Void
+    ) {
+        Task {
+            var fileRequest = FileIpcRequest(id: UUID().uuidString, op: .attachNTFS)
+            fileRequest.dislockerFilePath = dislockerFilePath
+            fileRequest.readOnly = readOnly
+            if let response = await self.exchange(fileRequest) {
+                reply(XPCMountResponse(ok: response.mountOk ?? false,
+                                       mountPoint: response.mountPoint,
+                                       dislockerPID: response.pid,
+                                       errorMessage: response.errorMessage))
+            } else {
+                reply(XPCMountResponse(ok: false, mountPoint: nil, dislockerPID: nil,
+                                       errorMessage: "特权 Helper 响应超时"))
+            }
+        }
+    }
+
     func unmount(
         _ mountPoint: String, reply: @escaping (XPCMountResponse) -> Void
     ) {

@@ -52,6 +52,10 @@ final class FakeGateway: @unchecked Sendable, PrivilegedGateway {
         .failure("测试未实现")
     }
 
+    func attachNTFS(dislockerFilePath: String, readOnly: Bool) async -> GatewayMountOutcome {
+        .failure("测试未实现")
+    }
+
     func activeMounts() async -> [GatewayMountStatus] { [] }
 }
 
