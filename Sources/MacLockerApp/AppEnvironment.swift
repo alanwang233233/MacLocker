@@ -168,7 +168,7 @@ final class AppEnvironment: ObservableObject {
             "unmount mountPoint=\(mountPoint) ok=\(outcome.ok)"
             + (outcome.ok ? "" : " error=\(outcome.errorMessage ?? "未知")"))
         if !outcome.ok {
-            ntfsMountMessage = outcome.errorMessage ?? "卸载失败"
+            ntfsMountMessage = "卸载失败：\(outcome.errorMessage ?? "未知")"
         }
         await refreshDevices()
     }
