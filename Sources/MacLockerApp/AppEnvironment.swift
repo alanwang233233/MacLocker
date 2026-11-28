@@ -77,6 +77,7 @@ final class AppEnvironment: ObservableObject {
             processRunner: DiskUtilProcessRunner(),
             gateway: gatewayBox,
             mountedPointsProvider: { [gatewayBox] in await gatewayBox.activeMounts() })
+        scanner.onEvent = { [operationLog] event in operationLog.append(event) }
         listModel = DeviceListModel(scanner: scanner)
 
         notifier = UNUserNotifier()

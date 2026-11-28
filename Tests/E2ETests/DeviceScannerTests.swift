@@ -140,6 +140,62 @@ struct DeviceScannerTests {
         #expect(devices.contains { $0.partition.bsdName == "disk0s4" })
     }
 
+    @Test("扫描事件按序上报：候选数与探测统计")
+    func scanEmitsDiagnosticEvents() async throws {
+        let fixture = try Self.loadRealFixture()
+        let runner = FakeProcessRunner(next: fixture)
+        let gateway = FakeGateway()
+        gateway.passAll = true
+        let scanner = DeviceScanner(processRunner: runner, gateway: gateway)
+        var events: [String] = []
+        scanner.onEvent = { events.append($0) }
+
+        _ = try await scanner.scan()
+
+        #expect(events.count == 2)
+        #expect(events[0] == "scan candidates=11")
+        #expect(events[1] == "scan probe ok=11 error=0 signatureTrue=11")
+    }
+
+    @Test("全部探测失败 → throw .probeFailed(首个错误文案)")
+    func scanThrowsProbeFailedWhenAllProbeErrored() async throws {
+        let fixture = try Self.loadRealFixture()
+        let runner = FakeProcessRunner(next: fixture)
+        let gateway = FakeGateway()
+        for name in Self.expectedBSDNames {
+            gateway.probeResults["/dev/\(name)"] =
+                GatewayProbeItem(devicePath: "/dev/\(name)", hasBitLockerSignature: false,
+                                 errorMessage: "特权 Helper 响应超时")
+        }
+        let scanner = DeviceScanner(processRunner: runner, gateway: gateway)
+
+        await #expect(throws: ScanError.probeFailed("特权 Helper 响应超时")) {
+            try await scanner.scan()
+        }
+    }
+
+    @Test("部分探测失败 → 正常返回，事件统计含错误数与首错")
+    func scanEmitsErrorStatsOnPartialFailure() async throws {
+        let fixture = try Self.loadRealFixture()
+        let runner = FakeProcessRunner(next: fixture)
+        let gateway = FakeGateway()
+        gateway.passAll = true
+        gateway.probeResults["/dev/disk9s3"] =
+            GatewayProbeItem(devicePath: "/dev/disk9s3", hasBitLockerSignature: false,
+                             errorMessage: "读取失败：openFailed")
+        gateway.probeResults["/dev/disk9s4"] =
+            GatewayProbeItem(devicePath: "/dev/disk9s4", hasBitLockerSignature: true,
+                             errorMessage: nil)
+        let scanner = DeviceScanner(processRunner: runner, gateway: gateway)
+        var events: [String] = []
+        scanner.onEvent = { events.append($0) }
+
+        let devices = try await scanner.scan()
+
+        #expect(devices.map { $0.partition.bsdName } == ["disk9s4"])
+        #expect(events[1] == "scan probe ok=10 error=1 signatureTrue=10 firstError=读取失败：openFailed")
+    }
+
     @Test("扫描成功：mountedPointsProvider 生效 → alreadyMounted 透传")
     func scanPassesMountedPoints() async throws {
         let fixture = try Self.loadRealFixture()
