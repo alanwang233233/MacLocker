@@ -152,9 +152,10 @@ struct DeviceScannerTests {
 
         _ = try await scanner.scan()
 
-        #expect(events.count == 2)
-        #expect(events[0] == "scan candidates=11")
-        #expect(events[1] == "scan probe ok=11 error=0 signatureTrue=11")
+        #expect(events.count == 3)
+        #expect(events[0] == "scan start")
+        #expect(events[1] == "scan candidates=11")
+        #expect(events[2] == "scan probe ok=11 error=0 signatureTrue=11")
     }
 
     @Test("全部探测失败 → throw .probeFailed(首个错误文案)")
@@ -195,7 +196,7 @@ struct DeviceScannerTests {
         // passAll 放行其余 9 个候选；disk9s3 预置错误被滤除
         #expect(!devices.contains { $0.partition.bsdName == "disk9s3" })
         #expect(devices.contains { $0.partition.bsdName == "disk9s4" })
-        #expect(events[1] == "scan probe ok=10 error=1 signatureTrue=10 firstError=读取失败：openFailed")
+        #expect(events[2] == "scan probe ok=10 error=1 signatureTrue=10 firstError=读取失败：openFailed")
     }
 
     @Test("扫描成功：mountedPointsProvider 生效 → alreadyMounted 透传")
