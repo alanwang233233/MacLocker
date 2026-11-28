@@ -155,6 +155,7 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
             reply(failureResponse("挂载点未注册"))
             return
         }
+        detachNTFSVolumesIfPresent(mountPoint: mountPoint)
         switch launcher.unmount(mountPoint: mountPoint, pid: record.pid) {
         case .unmounted:
             registry.remove(mountPoint: mountPoint)
@@ -190,5 +191,23 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
     /// spawnFailed：进程未起，无孤儿；readinessTimeout：engine 先 terminate 孤儿进程再清目录。
     private func cleanupFailedMountPoint(_ mountPoint: String) {
         try? FileManager.default.removeItem(atPath: mountPoint)
+    }
+
+    /// 卸载前先 detach 由 dislocker-file 经 hdiutil attach 挂出的 NTFS 卷。
+    /// 直接卸载 FUSE 挂载点会因 NTFS 卷占用而 busy 失败，故必须先摘 NTFS 卷。
+    /// dislocker-file 不在盘（纯 FUSE 场景）→ 不触碰 hdiutil；detach 失败仅记
+    /// DaemonFileLog，不阻断后续 FUSE 卸载流程（失败时会走既有 best-effort umount）。
+    private func detachNTFSVolumesIfPresent(mountPoint: String) {
+        let dislockerFile = (mountPoint as NSString).appendingPathComponent("dislocker-file")
+        guard FileManager.default.fileExists(atPath: dislockerFile) else { return }
+        do {
+            let detached = try attacher.detachVolumes(forDislockerFile: dislockerFile)
+            if !detached.isEmpty {
+                Self.callLog.write(
+                    "unmount detached NTFS volumes: \(detached.joined(separator: ", "))")
+            }
+        } catch {
+            Self.callLog.write("unmount detach NTFS volumes failed (ignored): \(error)")
+        }
     }
 }
