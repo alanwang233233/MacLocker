@@ -104,6 +104,9 @@ public protocol PrivilegedGateway: Sendable {
     func probe(devicePaths: [String]) async -> [GatewayProbeItem]
     func mount(request: GatewayMountRequest) async -> GatewayMountOutcome
     func unmount(mountPoint: String) async -> GatewayMountOutcome
+    /// NTFS 便利挂载：对 dislocker 解密产出的 dislocker-file 经 hdiutil attach
+    /// 挂出 /Volumes 卷（必须由 root 执行）。
+    func attachNTFS(dislockerFilePath: String, readOnly: Bool) async -> GatewayMountOutcome
     func activeMounts() async -> [GatewayMountStatus]
 }
 
