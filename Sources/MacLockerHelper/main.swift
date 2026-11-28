@@ -2,15 +2,14 @@ import Foundation
 import MacLockerCore
 import MacLockerHelperCore
 import Security
-import os
 
 // MARK: - 连接校验门（launchd daemon 生产路径，不经单测覆盖；见 T2.4 报告）
 
 /// 校验 XPC 客户端签名：pid → SecCode → identifier 白名单 + SecRequirement 合法性。
 final class ConnectionGate: NSObject, NSXPCListenerDelegate {
     private let configuration: HelperConfiguration
-    /// 连接决策日志（unified log，`log show --predicate 'process == "MacLockerHelper"'` 可查）。
-    private let log = Logger(subsystem: "com.alanwang.MacLocker.helper", category: "gate")
+    /// 连接决策日志（文件：/Library/Logs/MacLocker/daemon.log，本机 os_log 不落存储）。
+    private let log = DaemonFileLog.shared
 
     init(configuration: HelperConfiguration) {
         self.configuration = configuration
@@ -21,7 +20,7 @@ final class ConnectionGate: NSObject, NSXPCListenerDelegate {
         _ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection
     ) -> Bool {
         guard let reason = rejectionReason(connection: newConnection) else {
-            log.notice("connection accepted pid=\(newConnection.processIdentifier)")
+            log.write("connection accepted pid=\(newConnection.processIdentifier)")
             let interface = NSXPCInterface(with: MacLockerHelperXPC.self)
             // activeMounts 经 NSArray 通道回传自定义消息类，须显式扩白名单。
             // 该 API 的 Swift 签名收 Set<AnyHashable>，而类元类型无法直接入 Swift 集合，
@@ -40,7 +39,7 @@ final class ConnectionGate: NSObject, NSXPCListenerDelegate {
             newConnection.resume()
             return true
         }
-        log.error("connection rejected pid=\(newConnection.processIdentifier) reason=\(reason, privacy: .public)")
+        log.write("connection rejected pid=\(newConnection.processIdentifier) reason=\(reason)")
         newConnection.invalidate()
         return false
     }
@@ -130,8 +129,7 @@ if let selfTestIndex = arguments.firstIndex(of: "--self-test") {
 }
 
 // launchd daemon 模式：mach service 监听 + 签名校验 + XPC 引擎导出
-let daemonLog = Logger(subsystem: "com.alanwang.MacLocker.helper", category: "daemon")
-daemonLog.notice("daemon starting, listening on \(HelperCoreInfo.helperMachServiceName, privacy: .public)")
+DaemonFileLog.shared.write("daemon starting, listening on \(HelperCoreInfo.helperMachServiceName)")
 let listener = NSXPCListener(machServiceName: HelperCoreInfo.helperMachServiceName)
 listener.delegate = ConnectionGate(configuration: .production())
 listener.resume()
