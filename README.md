@@ -42,13 +42,13 @@ brew install --cask macfuse
 
 去 [Releases](https://github.com/alanwang233233/MacLocker/releases) 页面下载最新的 `MacLocker-x.x.x.zip`，解压，把 MacLocker.app 拖进「应用程序」。
 
-> CI 构建产物为 Apple Silicon 版；Intel 芯片的 Mac 请用下面的「从源码构建」，一条命令的事。
+> Release 包为 Universal 双架构（Apple Silicon 与 Intel 通用），下载即用。
 
 ### 第 3 步：打开，点解密
 
 第一次打开会请你授权两件小事：
 
-1. **管理员密码**（一次）：用于安装一个特权小助手，之后所有操作不再打扰你
+1. **管理员密码**（一次）：用于安装特权小助手（经典 launchd 守护进程），之后所有操作不再打扰你
 2. **通知权限**（可选）：用于「新盘插入提醒」
 
 然后就绪了——插入磁盘，点「解密」，输密码，走人。
@@ -70,7 +70,7 @@ brew install --cask macfuse
 <details>
 <summary><b>我的密码安全吗？</b></summary>
 
-密码只在内存里走一条受保护的通道（XPC），**不落盘、不进命令行、不上传任何服务器**。整条链路开源，欢迎审计。
+密码只在内存里走一条受签名校验保护的 XPC 通道（特权助手校验调用方代码签名），**不落盘、不进命令行、不上传任何服务器**。整条链路开源，欢迎审计。
 </details>
 
 <details>
@@ -82,12 +82,12 @@ brew install --cask macfuse
 <details>
 <summary><b>Intel Mac 怎么装？</b></summary>
 
-克隆仓库后跑两条命令即可（见下方「从源码构建」），产物就是原生 Intel 版。
+直接下载 Release 里的 zip 即可——v0.1.1 起所有产物都是 Universal 双架构，Intel 芯片原生运行。
 </details>
 
 ## 日志排查
 
-挂载失败先看 `~/Library/Logs/MacLocker/`（app 操作日志，降级模式的 dislocker 输出也在这里）。特权助手路径的 dislocker 日志位于 `/Library/Logs/MacLocker/dislocker.log`；设置面板底部可一键打开日志文件夹。
+挂载失败先看 `~/Library/Logs/MacLocker/`（app 操作日志，降级模式的 dislocker 输出也在这里）。特权助手路径的日志位于 `/Library/Logs/MacLocker/`（`daemon.log` 记录连接与引擎调用，`dislocker.log` 是解密引擎输出）；设置面板底部可一键打开日志文件夹。
 
 ## 从源码构建
 
@@ -95,7 +95,7 @@ brew install --cask macfuse
 git clone --recursive https://github.com/alanwang233233/MacLocker.git
 cd MacLocker
 ./scripts/build_dislocker.sh        # 编译解密引擎（含依赖，全自动）
-swift test                          # 跑测试套件（近 200 项）
+swift test                          # 跑测试套件（270+ 项）
 ./scripts/make_app.sh               # 组装 build/MacLocker.app
 ```
 
@@ -107,12 +107,12 @@ swift test                          # 跑测试套件（近 200 项）
 |---|---|
 | macOS | 13 Ventura 或更新 |
 | macFUSE | 4.x+（硬依赖，解密引擎靠它工作） |
-| 芯片 | Apple Silicon（CI 产物）/ Intel（本机构建） |
+| 芯片 | Apple Silicon / Intel（Release 产物为 Universal 双架构） |
 | BitLocker 密码或恢复密钥 | 必须——这是你数据的钥匙，我们没有后门 |
 
 ## 技术一句话
 
-SwiftUI 原生应用 + [dislocker](https://github.com/Aorimn/dislocker)（静态链接 mbedTLS，关闭 Ruby）+ macFUSE 实时解密 + SMAppService 特权助手。检测原理是读取分区引导扇区的 BitLocker 魔数，不依赖 macOS 的文件系统识别（它经常认错）。全部细节见设计文档。
+SwiftUI 原生应用 + [dislocker](https://github.com/Aorimn/dislocker)（静态链接 mbedTLS，关闭 Ruby）+ macFUSE 实时解密 + 经典 launchd 特权助手（Universal 双架构，XPC 传输 + 代码签名校验门；弱网环境自动降级为管理员逐次授权模式）。检测原理是读取分区引导扇区的 BitLocker 魔数，不依赖 macOS 的文件系统识别（它经常认错）。全部细节见设计文档。
 
 ## 致谢
 

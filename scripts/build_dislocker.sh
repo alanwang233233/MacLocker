@@ -102,6 +102,7 @@ mkdir -p "$MBEDTLS_SRC"
 tar -xjf "$MBEDTLS_TARBALL" -C "$MBEDTLS_SRC" --strip-components=1
 cmake -S "$MBEDTLS_SRC" -B "$MBEDTLS_SRC/build" \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
   -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
   -DUSE_STATIC_MBEDTLS_LIBRARY=ON \
   -DENABLE_TESTING=OFF \
@@ -147,6 +148,7 @@ git -C "$ROOT_DIR" submodule update --init --recursive Vendor/dislocker
 rm -rf "$DIS_BUILD" "$DIS_STAGE"
 cmake -S "$DIS_DIR" -B "$DIS_BUILD" \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
   -DCRYPTO_BACKEND=mbedtls \
   -DWITH_RUBY=OFF \
   -DBUILD_TESTING=ON \

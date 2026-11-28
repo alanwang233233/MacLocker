@@ -5,7 +5,7 @@
 #
 # runner 选择理由：macos-15 = Apple Silicon (ARM64) + Xcode 16.x，
 # 自带 Swift Testing 运行时，与本项目测试框架匹配；swift build/test 无需 root。
-# Intel 用户在本机构建（见 docs/BUILD.md）。
+# v0.1.1 起 dislocker 与 Swift 产物均为 Universal（arm64 + x86_64），Intel 机器直接用 CI 包。
 #
 # 各 job 职责：
 #   test      —— swift build + swift test（Swift Testing，含进程级 E2E，无 root 依赖）
@@ -93,7 +93,7 @@ jobs:
       - name: Upload dislocker artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: dislocker-dist-arm64
+          name: dislocker-dist-universal
           path: build/dist/
 
   # -----------------------------------------------------------
@@ -110,7 +110,7 @@ jobs:
       - name: Download dislocker artifacts
         uses: actions/download-artifact@v4
         with:
-          name: dislocker-dist-arm64
+          name: dislocker-dist-universal
           path: build/dist
 
       - name: Restore executable bits on downloaded artifacts
@@ -194,11 +194,14 @@ jobs:
           name: MacLocker-app
           path: build
 
-      - name: Create GitHub release
+      - name: Create GitHub release (universal binary, version from tag)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ZIP="build/MacLocker-${VERSION}.zip"
+          test -f "$ZIP" || { echo "missing $ZIP"; exit 1; }
           gh release create "$GITHUB_REF_NAME" \
-            "build/MacLocker-0.1.0.zip" \
+            "$ZIP" \
             --title "$GITHUB_REF_NAME" \
             --generate-notes

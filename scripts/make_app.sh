@@ -17,7 +17,7 @@ APP_ID="com.alanwang.MacLocker"
 HELPER_ID="com.alanwang.MacLocker.helper"
 HELPER_MACH_SERVICE="com.alanwang.MacLocker.helper"
 DAEMON_PLIST_NAME="${HELPER_ID}.plist"
-VERSION="0.1.0"
+VERSION="0.1.1"
 IDENTITY="-"
 CONFIG="release"
 
@@ -39,10 +39,11 @@ done
 # ---------------------------------------------------------------
 # 1. swift build + 定位 bin 目录
 # ---------------------------------------------------------------
-info "swift build -c ${CONFIG} --disable-sandbox ..."
-swift build -c "$CONFIG" --disable-sandbox || err "swift build 失败"
+# Universal 双架构：arm64 + x86_64 一包通吃（Intel 无需本机构建）。
+info "swift build -c ${CONFIG} --arch arm64 --arch x86_64 --disable-sandbox ..."
+swift build -c "$CONFIG" --arch arm64 --arch x86_64 --disable-sandbox || err "swift build 失败"
 
-BIN_DIR="$(swift build -c "$CONFIG" --disable-sandbox --show-bin-path)"
+BIN_DIR="$(swift build -c "$CONFIG" --arch arm64 --arch x86_64 --disable-sandbox --show-bin-path)"
 APP_BIN="${BIN_DIR}/MacLockerApp"
 HELPER_BIN="${BIN_DIR}/MacLockerHelper"
 
