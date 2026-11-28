@@ -16,17 +16,25 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
     /// attachNTFS 用的 attach 执行器（懒加载：普通路径不触碰 hdiutil 类型）。
     private lazy var attacher: HdiutilAttacher = HdiutilAttacher(
         executor: hdiutilExecutor ?? HdiutilProcessRunner())
+    /// Spotlight 释放执行器（mdutil -i off；nil = 禁用辅助，测试默认禁用）。
+    private let mdutilRunner: (any HdiutilProcessExecuting)?
+    /// 强制卸载执行器（umount -f；nil = 禁用辅助）。
+    private let umountRunner: (any HdiutilProcessExecuting)?
 
     public init(
         configuration: HelperConfiguration, sectorReader: RawSectorReader,
         launcher: DislockerLauncher, registry: MountRegistry,
-        hdiutilExecutor: (any HdiutilProcessExecuting)? = nil
+        hdiutilExecutor: (any HdiutilProcessExecuting)? = nil,
+        mdutilRunner: (any HdiutilProcessExecuting)? = nil,
+        umountRunner: (any HdiutilProcessExecuting)? = nil
     ) {
         self.configuration = configuration
         self.sectorReader = sectorReader
         self.launcher = launcher
         self.registry = registry
         self.hdiutilExecutor = hdiutilExecutor
+        self.mdutilRunner = mdutilRunner
+        self.umountRunner = umountRunner
         super.init()
     }
 
@@ -156,12 +164,27 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
             return
         }
         let detachFailure = detachNTFSVolumesIfPresent(mountPoint: mountPoint)
+        // Spotlight 的 mds 常持有新挂载卷导致 umount EBUSY——先关该卷索引再卸载。
+        if let mdutilRunner {
+            _ = mdutilRunner.run(arguments: ["-i", "off", mountPoint])
+        }
         switch launcher.unmount(mountPoint: mountPoint, pid: record.pid) {
         case .unmounted:
             registry.remove(mountPoint: mountPoint)
             reply(XPCMountResponse(
                 ok: true, mountPoint: mountPoint, dislockerPID: nil, errorMessage: nil))
         case .processKillFailed:
+            // NTFS 已干净分离（或从未挂出）时，允许强制卸载——Spotlight 占用的兜底。
+            if detachFailure == nil, let umountRunner {
+                let (code, _) = umountRunner.run(arguments: ["-f", mountPoint])
+                if code == 0 {
+                    registry.remove(mountPoint: mountPoint)
+                    reply(XPCMountResponse(
+                        ok: true, mountPoint: mountPoint, dislockerPID: nil,
+                        errorMessage: "已强制卸载（Spotlight 索引占用）"))
+                    return
+                }
+            }
             // FUSE 卸载失败的最常见原因：NTFS 卷仍被占用导致 detach/umount 未完成。
             reply(failureResponse(
                 detachFailure ?? "卷正被占用——请先关闭正在使用该卷的窗口后重试"))

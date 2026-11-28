@@ -130,7 +130,9 @@ struct HelperEngineTests {
         observer: MountPointObserving,
         readinessTimeout: TimeInterval = 1,
         dislockerLogFile: String? = nil,
-        hdiutilExecutor: (any HdiutilProcessExecuting)? = nil
+        hdiutilExecutor: (any HdiutilProcessExecuting)? = nil,
+        mdutilRunner: (any HdiutilProcessExecuting)? = nil,
+        umountRunner: (any HdiutilProcessExecuting)? = nil
     ) -> (HelperEngine, MountRegistry) {
         let registry = MountRegistry()
         let launcher = DislockerLauncher(
@@ -145,7 +147,9 @@ struct HelperEngineTests {
             sectorReader: reader,
             launcher: launcher,
             registry: registry,
-            hdiutilExecutor: hdiutilExecutor)
+            hdiutilExecutor: hdiutilExecutor,
+            mdutilRunner: mdutilRunner,
+            umountRunner: umountRunner)
         return (engine, registry)
     }
 
@@ -400,6 +404,66 @@ struct HelperEngineTests {
 
         #expect(reply?.ok == false)
         #expect(reply?.errorMessage?.contains("NTFS 卷正被占用") == true)
+    }
+
+    @Test("unmount：Spotlight 占用 → mdutil 关索引 + 强制卸载成功并移除记录")
+    func unmountForceUnmountsWhenSpotlightHolds() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let spawner = RecordingSpawner()
+        let mdutilCalls: [[[String]]] = []
+        var umountCalls: [[String]] = []
+        let umountLock = NSLock()
+        // 定死执行器：mdutil 返回 0；umount 返回 0
+        let (engine, registry) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: spawner, observer: StubObserver(filePresent: true),
+            readinessTimeout: 0.05,
+            mdutilRunner: RecordingRunner(code: 0),
+            umountRunner: UmountRecordingRunner(code: 0, calls: &umountCalls, lock: umountLock))
+        _ = mdutilCalls
+        engine.mount(makeRequest()) { _ in }
+
+        var reply: XPCMountResponse?
+        engine.unmount("\(root)/MacLocker-Backup") { reply = $0 }
+
+        #expect(reply?.ok == true)
+        #expect(reply?.errorMessage?.contains("强制卸载") == true)
+        #expect(registry.record(at: "\(root)/MacLocker-Backup") == nil)
+    }
+
+    @Test("unmount：detach 失败时不强制卸载（防数据风险）")
+    func unmountSkipsForceWhenDetachFailed() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let spawner = RecordingSpawner()
+        var umountCalls: [[String]] = []
+        let umountLock = NSLock()
+        let mountDir = "\(root)/MacLocker-Backup"
+        let dislockerFile = mountDir + "/dislocker-file"
+        // 假 spawner 不会创建挂载点目录——先建目录再放实体文件
+        try? FileManager.default.createDirectory(
+            atPath: mountDir, withIntermediateDirectories: true)
+        try? FileManager.default.createFile(atPath: dislockerFile, contents: Data())
+        defer { try? FileManager.default.removeItem(atPath: mountDir) }
+        let (engine, registry) = makeEngine(
+            mountRoot: root, reader: StubSectorReader(result: .success(Data())),
+            spawner: spawner, observer: StubObserver(filePresent: true),
+            readinessTimeout: 0.05,
+            hdiutilExecutor: FailingHdiutilExecutor(),
+            mdutilRunner: RecordingRunner(code: 0),
+            umountRunner: UmountRecordingRunner(code: 0, calls: &umountCalls, lock: umountLock))
+        engine.mount(makeRequest()) { _ in }
+
+        var reply: XPCMountResponse?
+        engine.unmount("\(root)/MacLocker-Backup") { reply = $0 }
+
+        #expect(reply?.ok == false)
+        #expect(reply?.errorMessage?.contains("NTFS 卷正被占用") == true)
+        umountLock.lock()
+        let calls = umountCalls
+        umountLock.unlock()
+        #expect(calls.isEmpty)
     }
 
     // MARK: - activeMounts / helperVersion
@@ -716,7 +780,9 @@ struct HelperEngineTests {
     /// 构造注入假 hdiutil executor 的 engine（unmount 顺序测试用；registry 由调用方持有）。
     private func makeUnmountEngine(
         mountRoot: String, spawner: ProcessSpawner, observer: MountPointObserving,
-        hdiutilExecutor: HdiutilProcessExecuting, registry: MountRegistry
+        hdiutilExecutor: HdiutilProcessExecuting, registry: MountRegistry,
+        mdutilRunner: (any HdiutilProcessExecuting)? = nil,
+        umountRunner: (any HdiutilProcessExecuting)? = nil
     ) -> HelperEngine {
         let launcher = DislockerLauncher(
             spawner: spawner, observer: observer,
@@ -728,7 +794,9 @@ struct HelperEngineTests {
             sectorReader: StubSectorReader(result: .success(Data())),
             launcher: launcher,
             registry: registry,
-            hdiutilExecutor: hdiutilExecutor)
+            hdiutilExecutor: hdiutilExecutor,
+            mdutilRunner: mdutilRunner,
+            umountRunner: umountRunner)
     }
 }
 
@@ -821,6 +889,30 @@ func hdiutilInfoPlistOutput(
 final class FailingHdiutilExecutor: HdiutilProcessExecuting {
     func run(arguments: [String]) -> (code: Int32, out: String) {
         (16, "hdiutil: detach failed - device busy")
+    }
+}
+
+/// 固定返回码的假 mdutil 执行器。
+struct RecordingRunner: HdiutilProcessExecuting {
+    let code: Int32
+    func run(arguments: [String]) -> (code: Int32, out: String) { (code, "") }
+}
+
+/// 记录调用参数的假 umount 执行器。
+final class UmountRecordingRunner: HdiutilProcessExecuting, @unchecked Sendable {
+    let code: Int32
+    var calls: [[String]]
+    let lock: NSLock
+    init(code: Int32, calls: inout [[String]], lock: NSLock) {
+        self.code = code
+        self.calls = calls
+        self.lock = lock
+    }
+    func run(arguments: [String]) -> (code: Int32, out: String) {
+        lock.lock()
+        calls.append(arguments)
+        lock.unlock()
+        return (code, "")
     }
 }
 

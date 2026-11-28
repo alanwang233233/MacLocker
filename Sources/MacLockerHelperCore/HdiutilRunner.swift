@@ -28,6 +28,37 @@ public protocol HdiutilProcessExecuting {
 /// （挂载路径列在前，镜像路径列在后——镜像文件本身也可能位于 /Volumes 下，
 /// 因此取首个命中列而不是末列）。行内列间可能混有空格，列内取 /Volumes/
 /// 起点到列尾并去除首尾空白。
+/// 定死可执行文件的通用命令执行器（mdutil/umount 等）。
+/// 复用 HdiutilProcessExecuting 形状，便于引擎侧统一注入与测试打桩。
+public struct FixedExecutableRunner: HdiutilProcessExecuting {
+    private let executablePath: String
+
+    public init(executablePath: String) {
+        self.executablePath = executablePath
+    }
+
+    public func run(arguments: [String]) -> (code: Int32, out: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executablePath)
+        process.arguments = arguments
+        let stdout = Pipe()
+        process.standardOutput = stdout
+        let stderr = Pipe()
+        process.standardError = stderr
+        do {
+            try process.run()
+        } catch {
+            return (127, "")
+        }
+        let out = stdout.fileHandleForReading.readDataToEndOfFile()
+        let err = stderr.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let text = (String(data: out, encoding: .utf8) ?? "")
+            + (String(data: err, encoding: .utf8) ?? "")
+        return (process.terminationStatus, text)
+    }
+}
+
 public enum HdiutilOutputParser {
     /// 解析输出，提取全部 /Volumes/... 挂载路径，按出现顺序排列。
     /// 无 /Volumes 行（-nomount 场景）→ 空数组。
