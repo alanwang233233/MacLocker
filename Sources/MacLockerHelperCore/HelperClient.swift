@@ -165,7 +165,7 @@ public final class NSXPCConnectionFactory {
         guard let endpoint = HelperEndpointStore.load(from: HelperService.endpointFilePath) else {
             return nil
         }
-        let connection = NSXPCConnection(remoteListenerEndpoint: endpoint)
+        let connection = NSXPCConnection(listenerEndpoint: endpoint)
         connection.exportedInterface = nil
         connection.remoteObjectInterface = Self.remoteObjectInterface
         connection.resume()
