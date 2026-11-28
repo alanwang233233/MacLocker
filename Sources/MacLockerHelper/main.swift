@@ -53,7 +53,9 @@ let engine = HelperEngine(
     sectorReader: FileSectorReader(),
     launcher: DislockerLauncher(
         spawner: PosixProcessSpawner(), observer: FileSystemMountObserver()),
-    registry: MountRegistry())
+    registry: MountRegistry(),
+    mdutilRunner: FixedExecutableRunner(executablePath: "/usr/bin/mdutil"),
+    umountRunner: FixedExecutableRunner(executablePath: "/sbin/umount"))
 
 /// 引擎适配：文件请求 → XPC 消息类型 → 引擎同步调用 → 文件响应。
 func handle(_ request: FileIpcRequest) async -> FileIpcResponse {
