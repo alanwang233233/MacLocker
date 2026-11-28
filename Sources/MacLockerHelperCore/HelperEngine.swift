@@ -155,14 +155,16 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
             reply(failureResponse("挂载点未注册"))
             return
         }
-        detachNTFSVolumesIfPresent(mountPoint: mountPoint)
+        let detachFailure = detachNTFSVolumesIfPresent(mountPoint: mountPoint)
         switch launcher.unmount(mountPoint: mountPoint, pid: record.pid) {
         case .unmounted:
             registry.remove(mountPoint: mountPoint)
             reply(XPCMountResponse(
                 ok: true, mountPoint: mountPoint, dislockerPID: nil, errorMessage: nil))
         case .processKillFailed:
-            reply(failureResponse("终止解密进程失败"))
+            // FUSE 卸载失败的最常见原因：NTFS 卷仍被占用导致 detach/umount 未完成。
+            reply(failureResponse(
+                detachFailure ?? "卷正被占用——请先关闭正在使用该卷的窗口后重试"))
         }
     }
 
@@ -197,17 +199,20 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
     /// 直接卸载 FUSE 挂载点会因 NTFS 卷占用而 busy 失败，故必须先摘 NTFS 卷。
     /// dislocker-file 不在盘（纯 FUSE 场景）→ 不触碰 hdiutil；detach 失败仅记
     /// DaemonFileLog，不阻断后续 FUSE 卸载流程（失败时会走既有 best-effort umount）。
-    private func detachNTFSVolumesIfPresent(mountPoint: String) {
+    /// NTFS 卷若从本挂载点挂出，先 detach；返回失败详情（nil = 成功或无需 detach）。
+    private func detachNTFSVolumesIfPresent(mountPoint: String) -> String? {
         let dislockerFile = (mountPoint as NSString).appendingPathComponent("dislocker-file")
-        guard FileManager.default.fileExists(atPath: dislockerFile) else { return }
+        guard FileManager.default.fileExists(atPath: dislockerFile) else { return nil }
         do {
             let detached = try attacher.detachVolumes(forDislockerFile: dislockerFile)
             if !detached.isEmpty {
                 Self.callLog.write(
                     "unmount detached NTFS volumes: \(detached.joined(separator: ", "))")
             }
+            return nil
         } catch {
-            Self.callLog.write("unmount detach NTFS volumes failed (ignored): \(error)")
+            Self.callLog.write("unmount detach NTFS volumes failed: \(error)")
+            return "NTFS 卷正被占用（Finder 或其他应用可能正在使用），请先推出该卷后重试"
         }
     }
 }
