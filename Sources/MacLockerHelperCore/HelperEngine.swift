@@ -127,6 +127,17 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
             reply(failureResponse("dislocker-file 不存在"))
             return
         }
+        // 幂等短路：镜像已挂出卷时不再重复 attach（hdiutil attach 非幂等）。
+        // 查询失败（info 非零/plist 损坏）按无卷处理，走正常 attach 流程。
+        if let existing = try? attacher.attachedVolumePaths(
+            forDislockerFile: dislockerFilePath), let mountedPoint = existing.first {
+            Self.callLog.write(
+                "attachNTFS already attached: \(mountedPoint)")
+            reply(XPCMountResponse(
+                ok: true, mountPoint: mountedPoint, dislockerPID: nil,
+                errorMessage: "已挂载"))
+            return
+        }
         do {
             let paths = try attacher.attach(
                 dislockerFilePath: dislockerFilePath, readOnly: readOnly)
