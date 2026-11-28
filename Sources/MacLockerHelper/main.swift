@@ -32,15 +32,10 @@ final class ConnectionGate: NSObject, NSXPCListenerDelegate {
             newConnection.exportedInterface = interface
             // 经 AsyncEngineBox 派发到专用串行队列：同步引擎调用不再阻塞
             // 连接队列（否则 listener 停止接受新连接，后续调用排队超时）。
-            let engine = HelperEngine(
-                configuration: configuration,
-                sectorReader: FileSectorReader(),
-                launcher: DislockerLauncher(
-                    spawner: PosixProcessSpawner(), observer: FileSystemMountObserver()),
-                registry: MountRegistry(),
-                mdutilRunner: FixedExecutableRunner(executablePath: "/usr/bin/mdutil"),
-                umountRunner: FixedExecutableRunner(executablePath: "/sbin/umount"))
-            newConnection.exportedObject = AsyncEngineBox(engine: engine)
+            // 关键：engine 为全局共享单例——MountRegistry 必须跨连接一致，
+            // 否则挂载记录进 A 连接的注册表、activeMounts 查 B 连接的空表，
+            // UI 将永远显示「未解密」。
+            newConnection.exportedObject = AsyncEngineBox(engine: sharedEngine)
             newConnection.resume()
             return true
         }
@@ -142,6 +137,15 @@ let listener = NSXPCListener(machServiceName: HelperCoreInfo.helperMachServiceNa
 // 关键：delegate 是 weak 属性——必须用全局常量强持有，
 // 否则内联临时对象立即析构、delegate 变 nil，所有连接无人应答
 // （此 bug 曾导致 XPC 通道自始不可用，表现为 30s 响应超时）。
+// 引擎全局单例：所有 XPC 连接共享同一 MountRegistry（挂载台账跨连接一致）。
+let sharedEngine = HelperEngine(
+    configuration: .production(),
+    sectorReader: FileSectorReader(),
+    launcher: DislockerLauncher(
+        spawner: PosixProcessSpawner(), observer: FileSystemMountObserver()),
+    registry: MountRegistry(),
+    mdutilRunner: FixedExecutableRunner(executablePath: "/usr/bin/mdutil"),
+    umountRunner: FixedExecutableRunner(executablePath: "/sbin/umount"))
 let connectionGate = ConnectionGate(configuration: .production())
 listener.delegate = connectionGate
 listener.resume()

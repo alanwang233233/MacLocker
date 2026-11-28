@@ -192,6 +192,14 @@ final class AppEnvironment: ObservableObject {
         await listModel.refresh()
         operationLog.append(
             "scan done phase=\(listModel.phase) devices=\(listModel.devices.count)")
+        // UI 状态判定追踪：每台设备的最终展示状态
+        let states = listModel.devices.map { device -> String in
+            switch device.state {
+            case .notDecrypted: return "\(device.partition.bsdName)=notDecrypted"
+            case .alreadyMounted(let mp): return "\(device.partition.bsdName)=mounted(\(mp))"
+            }
+        }
+        operationLog.append("ui states: \(states.joined(separator: ", "))")
     }
 
     /// 断开已挂载的设备（unmount 后刷新列表）。失败写入 ntfsMountMessage（UI 横幅可见）。
