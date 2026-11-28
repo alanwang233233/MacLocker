@@ -620,7 +620,10 @@ struct HelperEngineTests {
         #expect(reply?.mountPoint == "/Volumes/加密盘")
         #expect(reply?.dislockerPID == nil)
         #expect(reply?.errorMessage == nil)
-        #expect(executor.calls[0].last == file.path)
+        // 首次调用为幂等查询（info -plist，FakeHdiutilExecutor 的输出非 plist →
+        // 按无卷处理），attach 是第二次调用。
+        #expect(executor.calls[0] == ["info", "-plist"])
+        #expect(executor.calls[1].last == file.path)
     }
 
     @Test("attachNTFS：多卷成功 → mountPoint=首个，errorMessage 附注其余卷")
@@ -671,6 +674,55 @@ struct HelperEngineTests {
         #expect(reply?.ok == false)
         #expect(reply?.mountPoint == nil)
         #expect(reply?.errorMessage?.contains("91") == true)
+    }
+
+    @Test("attachNTFS：info 显示镜像已挂出卷 → 直接返回已有卷，不再 attach（幂等）")
+    func attachNTFSAlreadyAttachedSkipsAttach() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dislocker-file-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: file.path, contents: Data())
+        defer { try? FileManager.default.removeItem(at: file) }
+        let plist = hdiutilInfoPlistOutput(images: [
+            (path: file.path, mountPoints: ["/Volumes/加密盘"]),
+        ])
+        let executor = RoutingHdiutilExecutor { arguments in
+            if arguments.first == "info" { return (0, plist) }
+            return (0, "/Volumes/不应挂出\tUUID\tfile\n")
+        }
+        let engine = makeAttachEngine(executor: executor)
+
+        var reply: XPCMountResponse?
+        engine.attachNTFS(file.path, readOnly: true) { reply = $0 }
+
+        #expect(reply?.ok == true)
+        #expect(reply?.mountPoint == "/Volumes/加密盘")
+        #expect(reply?.errorMessage == "已挂载")
+        #expect(executor.calls.filter { $0.first == "attach" }.isEmpty)
+    }
+
+    @Test("attachNTFS：info 无匹配镜像 → 正常 attach 一次")
+    func attachNTFSNoMatchingImageAttachesOnce() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dislocker-file-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: file.path, contents: Data())
+        defer { try? FileManager.default.removeItem(at: file) }
+        let plist = hdiutilInfoPlistOutput(images: [
+            (path: "/y/other.img", mountPoints: ["/Volumes/无关卷"]),
+        ])
+        let executor = RoutingHdiutilExecutor { arguments in
+            if arguments.first == "info" { return (0, plist) }
+            return (0, "/Volumes/加密盘\tUUID\tfile 1\n")
+        }
+        let engine = makeAttachEngine(executor: executor)
+
+        var reply: XPCMountResponse?
+        engine.attachNTFS(file.path, readOnly: true) { reply = $0 }
+
+        #expect(reply?.ok == true)
+        #expect(reply?.mountPoint == "/Volumes/加密盘")
+        let attachCalls = executor.calls.filter { $0.first == "attach" }
+        #expect(attachCalls.count == 1)
+        #expect(attachCalls[0].last == file.path)
     }
 
     // MARK: - unmount 与 NTFS 卷 detach 的顺序
