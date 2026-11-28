@@ -208,20 +208,18 @@ codesign -f -s - "$BIN" >/dev/null 2>&1 || true
 # ---------- 5. 终验 ----------
 log "终验..."
 verify_no_banned() {
-  local file="$1" out allow bad
-  out="$(otool -L "$file")"
+  # universal 产物每个 slice 自带 "(architecture xxx):" 头部行——先剥离再校验，
+  # 否则头部路径会被当作非法依赖（v0.1.1 CI 曾因此误判失败）。
+  local file="$1" out bad
+  out="$(otool -L "$file" | grep -v '(architecture ' || true)"
   # 逐行检查依赖；允许：系统库、macFUSE libfuse*（Intel: /usr/local；ARM/CI brew: /opt/homebrew）、@rpath/libdislocker*、@executable_path 自身路径
   bad="$(printf '%s\n' "$out" | tail -n +2 | awk '{print $1}' | grep -v \
     -E '^(/usr/lib/|/System/|/usr/local/lib/libfuse[^/]*\.dylib$|/opt/homebrew/lib/libfuse[^/]*\.dylib$|@rpath/libdislocker[^/]*\.dylib$|@executable_path)' || true)"
   if [ -n "$bad" ]; then
-    fail "otool -L 出现不允许的依赖（$file）：
-$out
-不允许项：
-$bad"
+    fail "otool -L 出现不允许的依赖（$file）：$(printf '%s\n' "$bad" | tr '\n' ' ')"
   fi
   if printf '%s\n' "$out" | grep -Eq 'libmbed(crypto|x509|tls)|scripts/\.tmp'; then
-    fail "检测到 mbedTLS 动态库或临时目录引用（$file）：
-$out"
+    fail "检测到 mbedTLS 动态库或临时目录引用（$file）"
   fi
 }
 
