@@ -21,7 +21,7 @@ final class ConnectionGate: NSObject, NSXPCListenerDelegate {
         _ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection
     ) -> Bool {
         guard let reason = rejectionReason(connection: newConnection) else {
-            log.info("connection accepted pid=\(newConnection.processIdentifier)")
+            log.notice("connection accepted pid=\(newConnection.processIdentifier)")
             let interface = NSXPCInterface(with: MacLockerHelperXPC.self)
             // activeMounts 经 NSArray 通道回传自定义消息类，须显式扩白名单。
             // 该 API 的 Swift 签名收 Set<AnyHashable>，而类元类型无法直接入 Swift 集合，
@@ -130,6 +130,8 @@ if let selfTestIndex = arguments.firstIndex(of: "--self-test") {
 }
 
 // launchd daemon 模式：mach service 监听 + 签名校验 + XPC 引擎导出
+let daemonLog = Logger(subsystem: "com.alanwang.MacLocker.helper", category: "daemon")
+daemonLog.notice("daemon starting, listening on \(HelperCoreInfo.helperMachServiceName, privacy: .public)")
 let listener = NSXPCListener(machServiceName: HelperCoreInfo.helperMachServiceName)
 listener.delegate = ConnectionGate(configuration: .production())
 listener.resume()

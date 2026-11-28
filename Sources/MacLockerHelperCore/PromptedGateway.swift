@@ -20,16 +20,28 @@ public struct OsascriptShellExecutor: PrivilegeShellExecuting {
         process.arguments = ["-e", script]
         let stdout = Pipe()
         process.standardOutput = stdout
-        process.standardError = FileHandle.nullDevice
+        let stderr = Pipe()
+        process.standardError = stderr
         do {
             try process.run()
         } catch {
             return (127, "")
         }
         let outputData = stdout.fileHandleForReading.readDataToEndOfFile()
+        // 非零退出时把 osascript 的错误说明（如 User canceled. (-128)）带回给调用方，
+        // 否则「退出码 1」无从排查。
+        let errorData = stderr.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        let output = String(data: outputData, encoding: .utf8) ?? ""
-        return (process.terminationStatus, output)
+        var output = String(data: outputData, encoding: .utf8) ?? ""
+        let code = process.terminationStatus
+        if code != 0, let errorText = String(data: errorData, encoding: .utf8),
+            !errorText.isEmpty {
+            let trimmed = errorText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                output += (output.isEmpty ? "" : "\n") + "stderr: \(trimmed)"
+            }
+        }
+        return (code, output)
     }
 }
 
@@ -181,9 +193,10 @@ public final class PromptedGateway: PrivilegedGateway, @unchecked Sendable {
             mountPoint: mountPoint, secret: secret, argv: spec.argv,
             logFilePath: logFilePath)
 
-        let (code, _) = await shell.run(script: script)
+        let (code, output) = await shell.run(script: script)
         guard code == 0 else {
-            return .failure("管理员授权命令失败（退出码 \(code)）")
+            let detail = output.isEmpty ? "" : "：\(output)"
+            return .failure("管理员授权命令失败（退出码 \(code)）\(detail)")
         }
 
         guard await waitForReadiness(mountPoint: mountPoint) else {
