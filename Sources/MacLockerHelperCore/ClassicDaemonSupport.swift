@@ -53,29 +53,25 @@ public enum ClassicDaemonSupport {
         """
     }
 
-    /// plist 内容 → 单行 base64（经调用方编码，避免 shell 引用地狱）。
-    private static func base64Encoded(_ xml: String) -> String {
-        Data(xml.utf8).base64EncodedString()
-    }
-
     /// 生成安装脚本（经 osascript `with administrator privileges` 执行的 shell）：
-    /// base64 解码写 plist → chown root:wheel → chmod 644 →
-    /// bootout 清残留（忽略失败）→ bootstrap 装载 → `; true` 收尾
-    /// （osascript 只弹一次授权；成败由调用方依据 bootstrap 结果/退出码与注册复查判定）。
-    public static func installScript(plistXML: String) -> String {
-        let plistPath = launchdPlistPath
-        let base64 = base64Encoded(plistXML)
-        return "echo '\(base64)' | base64 -D > \(plistPath) && "
-            + "chown root:wheel \(plistPath) && "
-            + "chmod 644 \(plistPath) && "
+    /// 从暂存文件 cp 入 LaunchDaemons → chown root:wheel → chmod 644 →
+    /// bootout 清残留（忽略失败）→ bootstrap 装载 → `; true` 收尾。
+    /// 背景：base64 -D 在新版 macOS（GNU base64）不存在，曾致 0 字节 plist；
+    /// 改为直接拷贝 app 预写的暂存文件，无解码步骤。
+    public static func installScript(stagingPath: String) -> String {
+        let dest = PromptedGateway.shellQuoted(launchdPlistPath)
+        let src = PromptedGateway.shellQuoted(stagingPath)
+        return "cp \(src) \(dest) && "
+            + "chown root:wheel \(dest) && "
+            + "chmod 644 \(dest) && "
             + "launchctl bootout system/\(daemonLabel) 2>/dev/null; "
-            + "launchctl bootstrap system \(plistPath); true"
+            + "launchctl bootstrap system \(dest); true"
     }
 
     /// 安装脚本的 osascript 形态：经典安装脚本是 shell 文本，
     /// 经 osascript 执行必须包裹为 `do shell script "…" with administrator privileges`。
-    public static func installAppleScript(plistXML: String) -> String {
-        PromptedGateway.appleScriptQuoted(installScript(plistXML: plistXML))
+    public static func installAppleScript(stagingPath: String) -> String {
+        PromptedGateway.appleScriptQuoted(installScript(stagingPath: stagingPath))
     }
 
     /// 生成卸载脚本：bootout（忽略失败）→ rm plist。
