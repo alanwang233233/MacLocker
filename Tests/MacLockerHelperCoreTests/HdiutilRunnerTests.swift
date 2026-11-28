@@ -124,6 +124,70 @@ struct HdiutilAttacherTests {
     }
 }
 
+// MARK: - HdiutilAttacher.attachedVolumePaths（幂等查询）
+
+@Suite("HdiutilAttacher.attachedVolumePaths")
+struct HdiutilAttachedVolumePathsTests {
+
+    @Test("info 含匹配镜像 → 返回其全部挂载点（保序）")
+    func returnsMountPointsOfMatchingImage() throws {
+        let output = hdiutilInfoPlistOutput(images: [
+            (path: "/x/dislocker-file",
+             mountPoints: ["/Volumes/加密盘", "/Volumes/Data One"]),
+            (path: "/y/other.img", mountPoints: ["/Volumes/无关卷"]),
+        ])
+        let executor = RoutingHdiutilExecutor { arguments in
+            if arguments.first == "info" { return (0, output) }
+            return (0, "")
+        }
+        let attacher = HdiutilAttacher(executor: executor)
+
+        let paths = try attacher.attachedVolumePaths(forDislockerFile: "/x/dislocker-file")
+
+        #expect(paths == ["/Volumes/加密盘", "/Volumes/Data One"])
+        #expect(executor.calls == [["info", "-plist"]])
+    }
+
+    @Test("info 无匹配镜像 → 空数组")
+    func noMatchingImageYieldsEmpty() throws {
+        let output = hdiutilInfoPlistOutput(images: [
+            (path: "/y/other.img", mountPoints: ["/Volumes/无关卷"]),
+        ])
+        let executor = RoutingHdiutilExecutor { arguments in
+            if arguments.first == "info" { return (0, output) }
+            return (0, "")
+        }
+        let attacher = HdiutilAttacher(executor: executor)
+
+        let paths = try attacher.attachedVolumePaths(forDislockerFile: "/x/dislocker-file")
+
+        #expect(paths == [])
+        #expect(executor.calls == [["info", "-plist"]])
+    }
+
+    @Test("plist 损坏 → 空数组（幂等不抛错）")
+    func corruptPlistYieldsEmpty() throws {
+        let executor = RoutingHdiutilExecutor { _ in (0, "not a plist at all") }
+        let attacher = HdiutilAttacher(executor: executor)
+
+        let paths = try attacher.attachedVolumePaths(forDislockerFile: "/x/dislocker-file")
+
+        #expect(paths == [])
+    }
+
+    @Test("info 非零退出 → detachFailed(退出码)")
+    func infoNonZeroExitThrows() {
+        let executor = RoutingHdiutilExecutor { _ in (5, "") }
+        let attacher = HdiutilAttacher(executor: executor)
+
+        #expect {
+            try attacher.attachedVolumePaths(forDislockerFile: "/x/dislocker-file")
+        } throws: { error in
+            (error as? HdiutilDetachError) == HdiutilDetachError.detachFailed(exitCode: 5)
+        }
+    }
+}
+
 // MARK: - HdiutilAttacher.detachVolumes
 
 @Suite("HdiutilAttacher.detachVolumes")
