@@ -500,7 +500,7 @@ struct PromptedGatewayAttachNTFSTests {
         #expect(script.contains("with administrator privileges"))
         #expect(script.contains("hdiutil attach"))
         #expect(script.contains("-imagekey diskimage-class=CRawDiskImage"))
-        #expect(script.contains("-nobrowse"))
+        #expect(!script.contains("-nobrowse"))
         #expect(script.contains("-readonly"))
         #expect(script.contains("'/Volumes/MacLocker-X/dislocker-file'"))
     }

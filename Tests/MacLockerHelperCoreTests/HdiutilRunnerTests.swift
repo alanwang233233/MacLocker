@@ -79,7 +79,6 @@ struct HdiutilAttacherTests {
         #expect(executor.calls[0] == [
             "attach",
             "-imagekey", "diskimage-class=CRawDiskImage",
-            "-nobrowse",
             "/tmp/dislocker-file",
         ])
         #expect(paths == ["/Volumes/加密盘"])
@@ -95,7 +94,6 @@ struct HdiutilAttacherTests {
         #expect(executor.calls[0] == [
             "attach",
             "-imagekey", "diskimage-class=CRawDiskImage",
-            "-nobrowse",
             "-readonly",
             "/tmp/dislocker-file",
         ])
