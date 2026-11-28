@@ -136,6 +136,10 @@ if let selfTestIndex = arguments.firstIndex(of: "--self-test") {
 DaemonFileLog.shared.write(
     "daemon starting, mach service \(HelperCoreInfo.helperMachServiceName)")
 let listener = NSXPCListener(machServiceName: HelperCoreInfo.helperMachServiceName)
-listener.delegate = ConnectionGate(configuration: .production())
+// 关键：delegate 是 weak 属性——必须用全局常量强持有，
+// 否则内联临时对象立即析构、delegate 变 nil，所有连接无人应答
+// （此 bug 曾导致 XPC 通道自始不可用，表现为 30s 响应超时）。
+let connectionGate = ConnectionGate(configuration: .production())
+listener.delegate = connectionGate
 listener.resume()
 dispatchMain()
