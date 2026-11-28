@@ -111,7 +111,7 @@ public final class PromptedGateway: PrivilegedGateway, @unchecked Sendable {
     }
 
     /// 把 shell 文本安全嵌入 osascript 双引号字符串字面量（转义 \ 与 "）。
-    static func appleScriptQuoted(_ shellText: String) -> String {
+    public static func appleScriptQuoted(_ shellText: String) -> String {
         let escaped = shellText
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")

@@ -166,7 +166,7 @@ final class AppEnvironment: ObservableObject {
 
         // 3) 经 osascript 管理员授权执行安装脚本（写 LaunchDaemons + bootstrap）。
         let (code, output) = await adminShell.run(
-            script: ClassicDaemonSupport.installScript(plistXML: plistXML))
+            script: ClassicDaemonSupport.installAppleScript(plistXML: plistXML))
 
         // 4) 依据 shell 退出码给出结果提示与操作日志。
         if code == 0 {

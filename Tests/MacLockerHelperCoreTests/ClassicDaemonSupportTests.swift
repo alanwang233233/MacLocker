@@ -177,3 +177,18 @@ struct ClassicDaemonSupportTests {
             atPath: ClassicDaemonSupport.launchdPlistPath))
     }
 }
+
+
+@Test("installAppleScript：包裹为 do shell script 且内嵌原始 plist 的 base64")
+func installAppleScriptWrapsShell() {
+    let xml = ClassicDaemonSupport.renderPlist(
+        helperExecutablePath: "/Applications/MacLocker.app/Contents/Library/LaunchServices/MacLockerHelper")
+    let appleScript = ClassicDaemonSupport.installAppleScript(plistXML: xml)
+
+    #expect(appleScript.hasPrefix("do shell script \""))
+    #expect(appleScript.hasSuffix("\" with administrator privileges"))
+    // installScript 内嵌 plist 的 base64（base64 字符集不含 \ 与 "，不会被转义破坏）
+    let base64 = Data(xml.utf8).base64EncodedString()
+    #expect(appleScript.contains(base64))
+}
+

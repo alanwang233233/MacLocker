@@ -72,6 +72,12 @@ public enum ClassicDaemonSupport {
             + "launchctl bootstrap system \(plistPath); true"
     }
 
+    /// 安装脚本的 osascript 形态：经典安装脚本是 shell 文本，
+    /// 经 osascript 执行必须包裹为 `do shell script "…" with administrator privileges`。
+    public static func installAppleScript(plistXML: String) -> String {
+        PromptedGateway.appleScriptQuoted(installScript(plistXML: plistXML))
+    }
+
     /// 生成卸载脚本：bootout（忽略失败）→ rm plist。
     public static func uninstallScript() -> String {
         "launchctl bootout system/\(daemonLabel) 2>/dev/null; "
