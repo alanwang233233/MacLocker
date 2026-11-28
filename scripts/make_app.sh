@@ -134,9 +134,9 @@ cat > "${CONTENTS}/Library/LaunchDaemons/${DAEMON_PLIST_NAME}" <<EOF
     <true/>
   </dict>
   <key>RunAtLoad</key>
-  <false/>
+  <true/>
   <key>KeepAlive</key>
-  <false/>
+  <true/>
 </dict>
 </plist>
 EOF

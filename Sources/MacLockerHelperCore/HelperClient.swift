@@ -8,6 +8,8 @@ import ServiceManagement
 public enum HelperService {
     /// launchd daemon 的 plist 名（与 SMPrivilegedExecutables / SMAppService 对齐）。
     public static let daemonPlistName = "com.alanwang.MacLocker.helper.plist"
+    /// daemon 发布的 XPC 端点文件（BTM 托管端点不投递 delegate，客户端经此直连）。
+    public static let endpointFilePath = "/Library/Application Support/MacLocker/helper.endpoint"
 }
 
 // MARK: - 错误
@@ -156,9 +158,14 @@ public final class NSXPCConnectionFactory {
         self.replyTimeout = replyTimeout
     }
 
-    /// 生产路径专用：仅当 Helper 已通过 SMAppService 注册后被调用（单测不触发）。
+    /// 生产路径专用：经端点文件直连 helper 的 NSXPCListener 端口。
+    /// 背景：BTM 托管端点不向 daemon 的 delegate 投递连接，故不走 machServiceName。
+    /// 端点文件缺失/损坏 → nil（上层映射为「无法连接特权 Helper」→ 引导降级）。
     public func make() -> (any HelperXPCConnection)? {
-        let connection = NSXPCConnection(machServiceName: HelperCoreInfo.helperMachServiceName)
+        guard let endpoint = HelperEndpointStore.load(from: HelperService.endpointFilePath) else {
+            return nil
+        }
+        let connection = NSXPCConnection(remoteListenerEndpoint: endpoint)
         connection.exportedInterface = nil
         connection.remoteObjectInterface = Self.remoteObjectInterface
         connection.resume()
