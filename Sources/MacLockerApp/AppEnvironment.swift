@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import MacLockerCore
@@ -38,6 +39,7 @@ final class AppEnvironment: ObservableObject {
     let notifier: UNUserNotifier
     let coordinator: NewDiskCoordinator
     let listModel: DeviceListModel
+    private var listModelCancellable: AnyCancellable?
     /// 操作日志（~/Library/Logs/MacLocker/operations.log）——QA 排查挂载失败线索。
     let operationLog: OperationLog
 
@@ -93,6 +95,12 @@ final class AppEnvironment: ObservableObject {
                 // 经静态 shared 延迟取实例：init 期间捕获 self 尚不合法。
                 Task { @MainActor in AppEnvironment.shared.pendingDevice = device }
             })
+        // 视图只订阅 env（AppEnvironment）；listModel 是嵌套 ObservableObject，
+        // 其 @Published 变化不会自动传播——init 末尾手动转发，否则设备列表/状态
+        // 变化后 UI 不刷新（曾是「启动不显示分区」「解密后卡片不变」的根因）。
+        listModelCancellable = listModel.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
 
     // MARK: 生命周期
@@ -215,9 +223,12 @@ final class AppEnvironment: ObservableObject {
         await refreshDevices()
     }
 
-    /// 在 Finder 中打开挂载目录。
+    /// 在 Finder 中打开挂载目录（open 失败时兜底为 Finder 选中显示）。
     func openMountPoint(_ mountPoint: String) {
-        NSWorkspace.shared.open(URL(fileURLWithPath: mountPoint))
+        let url = URL(fileURLWithPath: mountPoint)
+        if !NSWorkspace.shared.open(url) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
     }
 
     /// 在 Finder 中打开日志文件夹（不存在时先创建）。
