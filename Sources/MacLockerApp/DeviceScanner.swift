@@ -69,14 +69,17 @@ public final class DeviceScanner {
     /// - probe 结果按 bsdName 组字典（errorMessage 非空的条目按 false 处理）。
     /// - 全部候选探测失败 → .probeFailed(首个错误文案)（如 Helper 无响应，避免静默空列表）。
     public func scan() async throws -> [BitLockerDevice] {
+        onEvent?("scan start")
         guard let data = processRunner.run(command: "/usr/sbin/diskutil",
                                            arguments: ["list", "-plist"]) else {
+            onEvent?("scan throw diskUtilFailed")
             throw ScanError.diskUtilFailed
         }
         let parsed: [CandidatePartition]
         do {
             parsed = try DiskUtilParser.parseListPlist(data)
         } catch {
+            onEvent?("scan throw parseFailed")
             throw ScanError.parseFailed
         }
         let candidates = CandidateFilter.bitLockerCandidates(parsed)

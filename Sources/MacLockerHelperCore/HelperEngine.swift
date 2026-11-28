@@ -1,9 +1,13 @@
 import Foundation
 import MacLockerCore
+import os
 
 /// Helper XPC 引擎：实现 MacLockerHelperXPC，串起探测/挂载/卸载/台账。
 /// 依赖全部注入（sectorReader / launcher / registry / configuration），方法同步实现。
 public final class HelperEngine: NSObject, MacLockerHelperXPC {
+    /// 调用日志（notice 级，`log show --predicate 'process == "MacLockerHelper"'` 可查）。
+    static let callLog = Logger(subsystem: "com.alanwang.MacLocker.helper", category: "engine")
+
     private let configuration: HelperConfiguration
     private let sectorReader: RawSectorReader
     private let launcher: DislockerLauncher
@@ -25,6 +29,7 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
     public func probeDevices(
         _ request: XPCProbeRequest, reply: @escaping (XPCProbeResult) -> Void
     ) {
+        Self.callLog.notice("probeDevices count=\(request.devicePaths.count)")
         let items = request.devicePaths.map { devicePath -> XPCProbeItem in
             do {
                 let sector = try sectorReader.readBootSector(path: devicePath)
@@ -46,6 +51,7 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
     public func mount(
         _ request: XPCMountRequest, reply: @escaping (XPCMountResponse) -> Void
     ) {
+        Self.callLog.notice("mount device=\(request.devicePath, privacy: .public)")
         guard let credentials = request.credentials.toCore() else {
             reply(failureResponse("凭据无效"))
             return
@@ -98,6 +104,7 @@ public final class HelperEngine: NSObject, MacLockerHelperXPC {
     public func unmount(
         _ mountPoint: String, reply: @escaping (XPCMountResponse) -> Void
     ) {
+        Self.callLog.notice("unmount point=\(mountPoint, privacy: .public)")
         guard mountPoint.hasPrefix(configuration.mountRoot) else {
             reply(failureResponse("非法挂载点路径"))
             return

@@ -156,8 +156,10 @@ final class AppEnvironment: ObservableObject {
 
     /// 刷新设备列表。
     func refreshDevices() async {
+        operationLog.append("scan start")
         await listModel.refresh()
-        operationLog.append("scan devices=\(listModel.devices.count)")
+        operationLog.append(
+            "scan done phase=\(listModel.phase) devices=\(listModel.devices.count)")
     }
 
     /// 断开已挂载的设备（unmount 后刷新列表）。
