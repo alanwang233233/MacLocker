@@ -25,7 +25,12 @@ final class AppEnvironment: ObservableObject {
     // MARK: 生产对象图（T3.5 装配）
 
     let dependencyChecker: DependencyChecker
-    let gateway: any PrivilegedGateway
+    let registrationChecker: SMAppServiceRegistrationChecker
+    let promptedGateway: PromptedGateway
+    /// 可热替换网关：helper 注册状态变化时随依赖刷新切换通道。
+    let gatewayBox: GatewayBox
+    /// 兼容旧引用（视图层）：当前网关即容器本身。
+    var gateway: any PrivilegedGateway { gatewayBox }
     let notifier: UNUserNotifier
     let coordinator: NewDiskCoordinator
     let ntfsMounter: NTFSConvenienceMounter
@@ -50,6 +55,7 @@ final class AppEnvironment: ObservableObject {
             directory: NSHomeDirectory() + "/Library/Logs/MacLocker")
 
         let registrationChecker = SMAppServiceRegistrationChecker()
+        self.registrationChecker = registrationChecker
         dependencyChecker = DependencyChecker.production(
             helperRegistered: { [registrationChecker] in registrationChecker.isRegistered() })
 
@@ -59,15 +65,18 @@ final class AppEnvironment: ObservableObject {
             dislockerPath: Bundle.main.resourceURL?
                 .appendingPathComponent("bin/dislocker").path ?? "bin/dislocker",
             logDirectory: NSHomeDirectory() + "/Library/Logs/MacLocker")
-        gateway = GatewayFactory.auto(
-            registrationChecker: registrationChecker,
-            connectionFactory: { NSXPCConnectionFactory().make() },
-            prompted: prompted)
+        self.promptedGateway = prompted
+        // 网关装进可热替换容器：refreshDependencies 时按最新注册状态切换通道，
+        // 避免「启动时未注册 → 之后注册成功仍困在降级模式」的陈旧网关缺陷。
+        gatewayBox = GatewayBox(initial: Self.makeGateway(
+            checker: registrationChecker, prompted: prompted, connectionFactory: {
+                NSXPCConnectionFactory().make()
+            }))
 
         let scanner = DeviceScanner(
             processRunner: DiskUtilProcessRunner(),
-            gateway: gateway,
-            mountedPointsProvider: { [gateway] in await gateway.activeMounts() })
+            gateway: gatewayBox,
+            mountedPointsProvider: { [gatewayBox] in await gatewayBox.activeMounts() })
         listModel = DeviceListModel(scanner: scanner)
 
         notifier = UNUserNotifier()
@@ -93,9 +102,26 @@ final class AppEnvironment: ObservableObject {
         }
     }
 
-    /// 重新检查三项依赖。
+    /// 重新检查三项依赖；网关按最新注册状态热切换。
     func refreshDependencies() {
         report = dependencyChecker.check()
+        gatewayBox.swap(Self.makeGateway(
+            checker: registrationChecker, prompted: promptedGateway, connectionFactory: {
+                NSXPCConnectionFactory().make()
+            }))
+        operationLog.append(
+            "refresh deps registered=\(report?.helperRegistered ?? false) gateway=\(gatewayBox.modeDescription)")
+    }
+
+    /// 按注册状态构建网关：已注册 → Helper XPC 通道；否则降级 osascript 通道。
+    private static func makeGateway(
+        checker: HelperRegistrationChecking, prompted: PromptedGateway,
+        connectionFactory: @escaping () -> (any HelperXPCConnection)?
+    ) -> any PrivilegedGateway {
+        GatewayFactory.auto(
+            registrationChecker: checker,
+            connectionFactory: connectionFactory,
+            prompted: prompted)
     }
 
     /// 设置开关变化时同步启停新盘监听。
