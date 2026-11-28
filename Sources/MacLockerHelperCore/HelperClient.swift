@@ -159,11 +159,14 @@ public final class NSXPCConnectionFactory {
         self.replyTimeout = replyTimeout
     }
 
-    /// 生产路径专用：文件 IPC 连接（写请求 → 轮询响应）。BTM 端点不可投递，弃用 machServiceName。
-    /// replyTimeout 60s：卸载需先 detach NTFS 卷（秒级）+ 串行队列排队，30s 不够。
+    /// 生产路径专用：到 root helper mach service 的 NSXPCConnection
+    /// （经典 launchd 安装在 /Library/LaunchDaemons 的守护进程才承诺投递连接）。
     public func make() -> (any HelperXPCConnection)? {
-        FileIpcConnection(directory: HelperService.ipcDirectoryPath,
-                          replyTimeout: max(replyTimeout, 60))
+        let connection = NSXPCConnection(machServiceName: HelperCoreInfo.helperMachServiceName)
+        connection.exportedInterface = nil
+        connection.remoteObjectInterface = Self.remoteObjectInterface
+        connection.resume()
+        return NSXPCConnectionBox(connection: connection, replyTimeout: replyTimeout)
     }
 
     /// 与 HelperEngine 侧一致的入站类白名单：全部 XPC 消息类 + 容器所需 NSArray/NSString。
