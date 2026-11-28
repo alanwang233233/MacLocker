@@ -44,6 +44,7 @@ public final class DeviceListModel: ObservableObject {
             switch scanError {
             case .diskUtilFailed: reason = "diskutil 执行失败，无法获取磁盘列表"
             case .parseFailed: reason = "无法解析磁盘列表数据"
+            case .probeFailed(let message): reason = "探测失败：\(message)（特权助手无响应？点击「重新检查依赖」后重试）"
             }
         } else {
             reason = "未知错误"

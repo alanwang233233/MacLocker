@@ -41,6 +41,8 @@ public final class DiskUtilProcessRunner: ProcessRunning {
 public enum ScanError: Error, Equatable {
     case diskUtilFailed
     case parseFailed
+    /// 全部候选探测失败（如 Helper 无响应），携带首个错误文案。
+    case probeFailed(String)
 }
 
 /// 设备扫描服务：diskutil 列表 → 解析 → 候选过滤 → 网关探测 → 目录组装。
@@ -49,6 +51,8 @@ public final class DeviceScanner {
     private let processRunner: any ProcessRunning
     private let gateway: any PrivilegedGateway
     private let mountedPointsProvider: () async -> [GatewayMountStatus]
+    /// 扫描过程事件（诊断用）：候选数、探测统计。App 侧接入操作日志。
+    public var onEvent: ((String) -> Void)?
 
     public init(
         processRunner: any ProcessRunning,
@@ -63,6 +67,7 @@ public final class DeviceScanner {
     /// 执行一次完整扫描。
     /// - diskutil 失败 → .diskUtilFailed；plist 解析失败 → .parseFailed。
     /// - probe 结果按 bsdName 组字典（errorMessage 非空的条目按 false 处理）。
+    /// - 全部候选探测失败 → .probeFailed(首个错误文案)（如 Helper 无响应，避免静默空列表）。
     public func scan() async throws -> [BitLockerDevice] {
         guard let data = processRunner.run(command: "/usr/sbin/diskutil",
                                            arguments: ["list", "-plist"]) else {
@@ -75,16 +80,34 @@ public final class DeviceScanner {
             throw ScanError.parseFailed
         }
         let candidates = CandidateFilter.bitLockerCandidates(parsed)
+        onEvent?("scan candidates=\(candidates.count)")
+
         let probeItems = await gateway.probe(devicePaths: candidates.map { $0.devicePath })
 
         var probeResults: [String: Bool] = [:]
+        var errorCount = 0
+        var signatureTrueCount = 0
+        var firstError: String?
         for item in probeItems {
             let bsdName = item.devicePath.hasPrefix("/dev/")
                 ? String(item.devicePath.dropFirst("/dev/".count))
                 : item.devicePath
             let hasError = item.errorMessage.map { !$0.isEmpty } ?? false
+            if hasError {
+                errorCount += 1
+                if firstError == nil { firstError = item.errorMessage }
+            }
+            if item.hasBitLockerSignature, !hasError { signatureTrueCount += 1 }
             probeResults[bsdName] = hasError ? false : item.hasBitLockerSignature
         }
+
+        if !candidates.isEmpty, errorCount == candidates.count {
+            throw ScanError.probeFailed(firstError ?? "未知探测错误")
+        }
+        var stats = "scan probe ok=\(probeItems.count - errorCount) error=\(errorCount)" +
+            " signatureTrue=\(signatureTrueCount)"
+        if let firstError { stats += " firstError=\(firstError)" }
+        onEvent?(stats)
 
         let mountedPoints = Set(await mountedPointsProvider().map { $0.mountPoint })
         return DeviceCatalog.assemble(
