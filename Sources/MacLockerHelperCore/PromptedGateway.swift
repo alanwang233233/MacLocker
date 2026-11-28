@@ -284,7 +284,7 @@ public final class PromptedGateway: PrivilegedGateway, @unchecked Sendable {
     // MARK: - attachNTFS
 
     /// 降级通道的 NTFS 便利挂载：osascript 管理员授权执行
-    /// `hdiutil attach -imagekey diskimage-class=CRawDiskImage -nobrowse [-readonly] <file>`，
+    /// `hdiutil attach -imagekey diskimage-class=CRawDiskImage [-readonly] <file>`，
     /// 解析输出取首个 /Volumes 路径。
     public func attachNTFS(
         dislockerFilePath: String, readOnly: Bool
@@ -292,7 +292,6 @@ public final class PromptedGateway: PrivilegedGateway, @unchecked Sendable {
         var hdiutilArguments = [
             "attach",
             "-imagekey", "diskimage-class=CRawDiskImage",
-            "-nobrowse",
         ]
         if readOnly {
             hdiutilArguments.append("-readonly")

@@ -82,7 +82,7 @@ public struct HdiutilProcessRunner: HdiutilProcessExecuting {
 // MARK: - attach 执行器
 
 /// 对 dislocker 解密产出的 dislocker-file（NTFS 原始镜像）执行
-/// `hdiutil attach -imagekey diskimage-class=CRawDiskImage -nobrowse [-readonly] <file>`，
+/// `hdiutil attach -imagekey diskimage-class=CRawDiskImage [-readonly] <file>`，
 /// 由 root 特权助手调用（用户态对 root 属主 FUSE 目录不可读，故必须 root 执行）。
 public final class HdiutilAttacher {
     private let executor: any HdiutilProcessExecuting
@@ -97,7 +97,6 @@ public final class HdiutilAttacher {
         var arguments = [
             "attach",
             "-imagekey", "diskimage-class=CRawDiskImage",
-            "-nobrowse",
         ]
         if readOnly {
             arguments.append("-readonly")
