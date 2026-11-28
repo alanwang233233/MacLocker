@@ -8,8 +8,9 @@ import ServiceManagement
 public enum HelperService {
     /// launchd daemon 的 plist 名（与 SMPrivilegedExecutables / SMAppService 对齐）。
     public static let daemonPlistName = "com.alanwang.MacLocker.helper.plist"
-    /// daemon 发布的 XPC 端点文件（BTM 托管端点不投递 delegate，客户端经此直连）。
-    public static let endpointFilePath = "/Library/Application Support/MacLocker/helper.endpoint"
+    /// 文件 IPC 目录（daemon 0777 创建；客户端写请求、读响应）。
+    /// BTM 托管端点不投递 NSXPCListener 连接（macOS 26 实测），故用文件通道。
+    public static let ipcDirectoryPath = "/Library/Application Support/MacLocker/ipc"
 }
 
 // MARK: - 错误
@@ -158,18 +159,10 @@ public final class NSXPCConnectionFactory {
         self.replyTimeout = replyTimeout
     }
 
-    /// 生产路径专用：经端点文件直连 helper 的 NSXPCListener 端口。
-    /// 背景：BTM 托管端点不向 daemon 的 delegate 投递连接，故不走 machServiceName。
-    /// 端点文件缺失/损坏 → nil（上层映射为「无法连接特权 Helper」→ 引导降级）。
+    /// 生产路径专用：文件 IPC 连接（写请求 → 轮询响应）。BTM 端点不可投递，弃用 machServiceName。
     public func make() -> (any HelperXPCConnection)? {
-        guard let endpoint = HelperEndpointStore.load(from: HelperService.endpointFilePath) else {
-            return nil
-        }
-        let connection = NSXPCConnection(listenerEndpoint: endpoint)
-        connection.exportedInterface = nil
-        connection.remoteObjectInterface = Self.remoteObjectInterface
-        connection.resume()
-        return NSXPCConnectionBox(connection: connection, replyTimeout: replyTimeout)
+        FileIpcConnection(directory: HelperService.ipcDirectoryPath,
+                          replyTimeout: replyTimeout)
     }
 
     /// 与 HelperEngine 侧一致的入站类白名单：全部 XPC 消息类 + 容器所需 NSArray/NSString。

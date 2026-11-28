@@ -189,9 +189,9 @@ public final class PromptedGateway: PrivilegedGateway, @unchecked Sendable {
                 atPath: logDirectory, withIntermediateDirectories: true)
         }
 
-        let script = Self.mountScript(
+        let script = Self.appleScriptQuoted(Self.mountScript(
             mountPoint: mountPoint, secret: secret, argv: spec.argv,
-            logFilePath: logFilePath)
+            logFilePath: logFilePath))
 
         let (code, output) = await shell.run(script: script)
         guard code == 0 else {
@@ -251,7 +251,7 @@ public final class PromptedGateway: PrivilegedGateway, @unchecked Sendable {
             return .failure("挂载点未注册")
         }
 
-        let script = Self.unmountScript(mountPoint: mountPoint, pid: record.pid)
+        let script = Self.appleScriptQuoted(Self.unmountScript(mountPoint: mountPoint, pid: record.pid))
         let (code, _) = await shell.run(script: script)
         guard code == 0 else {
             return .failure("管理员授权命令失败（退出码 \(code)）")
