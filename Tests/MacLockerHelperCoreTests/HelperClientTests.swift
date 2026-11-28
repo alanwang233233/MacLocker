@@ -37,6 +37,12 @@ final class FakeProxy: NSObject, MacLockerHelperXPC {
         reply(unmountResponse)
     }
 
+    func attachNTFS(
+        _ dislockerFilePath: String, readOnly: Bool,
+        reply: @escaping (XPCMountResponse) -> Void) {
+        reply(unmountResponse)
+    }
+
     func activeMounts(reply: @escaping (NSArray) -> Void) {
         reply(NSArray(array: mountStatuses))
     }
