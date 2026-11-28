@@ -93,9 +93,9 @@ struct DependencyCardView: View {
                 hint: nil,
                                 accessory: report?.helperRegistered == false ? AnyView(
                     HStack(spacing: 8) {
-                        Button("在设置中启用特权助手") { onRegisterHelper() }
+                        Button("启用特权助手（需管理员密码）") { onRegisterHelper() }
                             .disabled(isRegisteringHelper)
-                            .accessibilityLabel("在设置中启用特权助手")
+                            .accessibilityLabel("启用特权助手（需管理员密码）")
                         if isRegisteringHelper {
                             ProgressView()
                                 .controlSize(.small)

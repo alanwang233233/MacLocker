@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import MacLockerCore
 import MacLockerHelperCore
+import ServiceManagement
 
 // MARK: - 设置键常量
 
@@ -25,8 +26,11 @@ final class AppEnvironment: ObservableObject {
     // MARK: 生产对象图（T3.5 装配）
 
     let dependencyChecker: DependencyChecker
-    let registrationChecker: SMAppServiceRegistrationChecker
+    /// 经典 launchd 注册检查（plist 物理存在即已注册）。
+    let registrationChecker: ClassicLaunchdChecker
     let promptedGateway: PromptedGateway
+    /// 管理员授权 shell（registerHelper 经它跑安装脚本；与 PromptedGateway 各自独立实例）。
+    let adminShell: OsascriptShellExecutor
     /// 可热替换网关：helper 注册状态变化时随依赖刷新切换通道。
     let gatewayBox: GatewayBox
     /// 兼容旧引用（视图层）：当前网关即容器本身。
@@ -53,8 +57,9 @@ final class AppEnvironment: ObservableObject {
         operationLog = OperationLog(
             directory: NSHomeDirectory() + "/Library/Logs/MacLocker")
 
-        let registrationChecker = SMAppServiceRegistrationChecker()
+        let registrationChecker = ClassicLaunchdChecker()
         self.registrationChecker = registrationChecker
+        self.adminShell = OsascriptShellExecutor()
         dependencyChecker = DependencyChecker.production(
             helperRegistered: { [registrationChecker] in registrationChecker.isRegistered() })
 
@@ -134,19 +139,48 @@ final class AppEnvironment: ObservableObject {
 
     // MARK: 依赖修复
 
-    /// 在设置中注册特权 helper（首次安装授权），完成后刷新依赖状态。
+    /// 在设置中注册特权 helper（经典 launchd 经典安装），完成后刷新依赖状态。
+    /// 流程：清 BTM 遗留注册 → 渲染 plist 写暂存 → 管理员授权跑安装脚本 → 刷新依赖。
     func registerHelper() async {
         isRegisteringHelper = true
-        let result = await SMAppServiceRegistrationChecker.register()
-        switch result {
-        case .success:
+
+        // 1) 先清 SMAppService/BTM 遗留注册（幂等，忽略失败）。
+        try? await SMAppService.daemon(plistName: HelperService.daemonPlistName).unregister()
+
+        // 2) 渲染 plist 并写入用户可写的暂存路径（留存排查线索）。
+        let helperExecutablePath = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Library/LaunchServices/MacLockerHelper")
+            .path
+        let plistXML = ClassicDaemonSupport.renderPlist(helperExecutablePath: helperExecutablePath)
+        let staging = ClassicDaemonSupport.stagingPath()
+        do {
+            try plistXML.write(toFile: staging, atomically: true, encoding: .utf8)
+        } catch {
+            helperRegistrationMessage = "启用失败：无法写入暂存文件（\(error.localizedDescription)）"
+            operationLog.append(
+                "helper register fail: staging write error \(error.localizedDescription)")
+            isRegisteringHelper = false
+            refreshDependencies()
+            return
+        }
+
+        // 3) 经 osascript 管理员授权执行安装脚本（写 LaunchDaemons + bootstrap）。
+        let (code, output) = await adminShell.run(
+            script: ClassicDaemonSupport.installScript(plistXML: plistXML))
+
+        // 4) 依据 shell 退出码给出结果提示与操作日志。
+        if code == 0 {
             helperRegistrationMessage = "特权助手已启用"
             operationLog.append("helper register ok")
-        case .failure(let error):
-            helperRegistrationMessage = "启用失败：\(error.localizedDescription)"
-            operationLog.append("helper register fail: \(error.localizedDescription)")
+        } else {
+            let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            helperRegistrationMessage = "启用失败：\(detail.isEmpty ? "退出码 \(code)" : detail)"
+            operationLog.append(
+                "helper register fail: exit=\(code) \(detail.isEmpty ? "" : detail)")
         }
         isRegisteringHelper = false
+
+        // 5) 依赖刷新：checker 因 plist 落地而翻转，网关随之切到 HelperClient（XPC）。
         refreshDependencies()
     }
 
