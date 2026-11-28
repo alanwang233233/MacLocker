@@ -173,7 +173,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MacLocker-app
-          path: build/MacLocker-0.1.0.zip
+          path: build/MacLocker-*.zip
 
   # -----------------------------------------------------------
   # Job 4: release —— 仅 tag v* 触发
