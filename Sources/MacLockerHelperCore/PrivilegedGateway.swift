@@ -115,16 +115,24 @@ public protocol PrivilegedGateway: Sendable {
 /// 按注册状态自动选择特权通道。
 public enum GatewayFactory {
     /// 已注册 helper 且连接工厂可用 → HelperClient；否则降级 prompted。
+    /// 注意：connectionFactory 必须**透传**给 HelperClient——它每次 rpc 都要新建连接
+    /// （XPC 连接经 `defer { connection.invalidate() }` 单次使用；共享一条连接会让
+    /// 第二个 rpc 起全部 4097 失效超时——曾是本通道的隐蔽致命 bug）。
     public static func auto(
         registrationChecker: HelperRegistrationChecking,
         connectionFactory: @escaping () -> (any HelperXPCConnection)?,
         prompted: PromptedGateway
     ) -> any PrivilegedGateway {
-        guard registrationChecker.isRegistered(), let connection = connectionFactory() else {
+        guard registrationChecker.isRegistered() else {
             return prompted
         }
+        // 可用性探测：工厂造不出连接（如端点缺失）→ 降级。探测品立即丢弃。
+        guard let probe = connectionFactory() else {
+            return prompted
+        }
+        probe.invalidate()
         return HelperClient(
-            connectionFactory: { connection },
+            connectionFactory: connectionFactory,
             registrationChecker: registrationChecker)
     }
 }

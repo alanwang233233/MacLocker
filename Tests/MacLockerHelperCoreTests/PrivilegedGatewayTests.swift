@@ -79,6 +79,24 @@ struct GatewayFactoryTests {
         #expect(factoryCalls == 1)
     }
 
+    @Test("工厂透传：每次 rpc 新建连接（不共享单一连接实例）")
+    func factoryInvokedPerRpc() async {
+        var factoryCalls = 0
+        let gateway = GatewayFactory.auto(
+            registrationChecker: FakeRegistrationChecker(registered: true),
+            connectionFactory: {
+                factoryCalls += 1
+                return FakeConnection()
+            },
+            prompted: Self.makePromptedGateway())
+        let before = factoryCalls  // auto 内可用性探测已消耗 1 次
+
+        _ = await gateway.probe(devicePaths: ["/dev/disk1s1"])
+        #expect(factoryCalls == before + 1)
+        _ = await gateway.probe(devicePaths: ["/dev/disk1s1"])
+        #expect(factoryCalls == before + 2)
+    }
+
     @Test("registered=true 但连接工厂返回 nil → 降级 PromptedGateway")
     func registeredWithNilFactoryFallsBackToPrompted() {
         var factoryCalls = 0
