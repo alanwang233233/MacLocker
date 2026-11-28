@@ -128,4 +128,4 @@ done
 echo ""
 echo "PASS：dislocker-file 已就绪：$MP/dislocker-file"
 echo "后续手动挂载 NTFS（可选）："
-echo "  sudo hdiutil attach -imagekey diskimage-class=CRawDiskImage -nobrowse $MP/dislocker-file"
+echo "  sudo hdiutil attach -imagekey diskimage-class=CRawDiskImage $MP/dislocker-file"

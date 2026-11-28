@@ -79,7 +79,6 @@ struct HdiutilAttacherTests {
         #expect(executor.calls[0] == [
             "attach",
             "-imagekey", "diskimage-class=CRawDiskImage",
-            "-nobrowse",
             "/tmp/dislocker-file",
         ])
         #expect(paths == ["/Volumes/加密盘"])
@@ -95,7 +94,6 @@ struct HdiutilAttacherTests {
         #expect(executor.calls[0] == [
             "attach",
             "-imagekey", "diskimage-class=CRawDiskImage",
-            "-nobrowse",
             "-readonly",
             "/tmp/dislocker-file",
         ])
@@ -123,5 +121,109 @@ struct HdiutilAttacherTests {
         let paths = try attacher.attach(dislockerFilePath: "/tmp/dislocker-file", readOnly: false)
 
         #expect(paths == ["/Volumes/加密盘", "/Volumes/Data One"])
+    }
+}
+
+// MARK: - HdiutilAttacher.detachVolumes
+
+@Suite("HdiutilAttacher.detachVolumes")
+struct HdiutilDetachVolumesTests {
+
+    @Test("匹配镜像 → detach 其挂载点并返回；无关镜像不动")
+    func detachesOnlyMatchingImage() throws {
+        let output = hdiutilInfoPlistOutput(images: [
+            (path: "/x/dislocker-file", mountPoints: ["/Volumes/加密盘"]),
+            (path: "/y/other.img", mountPoints: ["/Volumes/无关卷"]),
+        ])
+        let executor = RoutingHdiutilExecutor { arguments in
+            if arguments.first == "info" { return (0, output) }
+            return (0, "")
+        }
+        let attacher = HdiutilAttacher(executor: executor)
+
+        let detached = try attacher.detachVolumes(forDislockerFile: "/x/dislocker-file")
+
+        #expect(detached == ["/Volumes/加密盘"])
+        #expect(executor.calls == [["info", "-plist"], ["detach", "/Volumes/加密盘"]])
+    }
+
+    @Test("单镜像多挂载点 → 逐个 detach 且保序")
+    func detachesAllMountPointsInOrder() throws {
+        let output = hdiutilInfoPlistOutput(images: [
+            (path: "/x/dislocker-file",
+             mountPoints: ["/Volumes/加密盘", "/Volumes/Data One"]),
+        ])
+        let executor = RoutingHdiutilExecutor { arguments in
+            if arguments.first == "info" { return (0, output) }
+            return (0, "")
+        }
+        let attacher = HdiutilAttacher(executor: executor)
+
+        let detached = try attacher.detachVolumes(forDislockerFile: "/x/dislocker-file")
+
+        #expect(detached == ["/Volumes/加密盘", "/Volumes/Data One"])
+        #expect(executor.calls == [
+            ["info", "-plist"],
+            ["detach", "/Volumes/加密盘"],
+            ["detach", "/Volumes/Data One"],
+        ])
+    }
+
+    @Test("无匹配镜像 → 空数组且不发 detach（幂等）")
+    func noMatchingImageDetachesNothing() throws {
+        let output = hdiutilInfoPlistOutput(images: [
+            (path: "/y/other.img", mountPoints: ["/Volumes/无关卷"]),
+        ])
+        let executor = RoutingHdiutilExecutor { arguments in
+            if arguments.first == "info" { return (0, output) }
+            return (0, "")
+        }
+        let attacher = HdiutilAttacher(executor: executor)
+
+        let detached = try attacher.detachVolumes(forDislockerFile: "/x/dislocker-file")
+
+        #expect(detached == [])
+        #expect(executor.calls == [["info", "-plist"]])
+    }
+
+    @Test("plist 损坏 → 空数组且不发 detach（幂等不阻断）")
+    func corruptPlistYieldsEmpty() throws {
+        let executor = RoutingHdiutilExecutor { _ in (0, "not a plist at all") }
+        let attacher = HdiutilAttacher(executor: executor)
+
+        let detached = try attacher.detachVolumes(forDislockerFile: "/x/dislocker-file")
+
+        #expect(detached == [])
+        #expect(executor.calls == [["info", "-plist"]])
+    }
+
+    @Test("info 非零退出 → detachFailed(退出码)")
+    func infoNonZeroExitThrows() {
+        let executor = RoutingHdiutilExecutor { _ in (5, "") }
+        let attacher = HdiutilAttacher(executor: executor)
+
+        #expect {
+            try attacher.detachVolumes(forDislockerFile: "/x/dislocker-file")
+        } throws: { error in
+            (error as? HdiutilDetachError) == HdiutilDetachError.detachFailed(exitCode: 5)
+        }
+    }
+
+    @Test("detach 非零退出 → detachFailed(退出码)")
+    func detachNonZeroExitThrows() throws {
+        let output = hdiutilInfoPlistOutput(images: [
+            (path: "/x/dislocker-file", mountPoints: ["/Volumes/加密盘"]),
+        ])
+        let executor = RoutingHdiutilExecutor { arguments in
+            if arguments.first == "info" { return (0, output) }
+            return (16, "hdiutil: detach failed - busy")
+        }
+        let attacher = HdiutilAttacher(executor: executor)
+
+        #expect {
+            try attacher.detachVolumes(forDislockerFile: "/x/dislocker-file")
+        } throws: { error in
+            (error as? HdiutilDetachError) == HdiutilDetachError.detachFailed(exitCode: 16)
+        }
     }
 }

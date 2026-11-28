@@ -8,6 +8,12 @@ public enum HdiutilAttachError: Error, Equatable {
     case attachFailed(exitCode: Int32)
 }
 
+/// hdiutil detach 失败原因（引擎侧仅记日志，不阻断 FUSE 卸载）。
+public enum HdiutilDetachError: Error, Equatable {
+    /// hdiutil 子命令（info/detach）非零退出。
+    case detachFailed(exitCode: Int32)
+}
+
 // MARK: - hdiutil 进程执行抽象
 
 /// hdiutil 进程执行抽象（测试替身注入点；生产实现同步执行 /usr/bin/hdiutil）。
@@ -82,7 +88,7 @@ public struct HdiutilProcessRunner: HdiutilProcessExecuting {
 // MARK: - attach 执行器
 
 /// 对 dislocker 解密产出的 dislocker-file（NTFS 原始镜像）执行
-/// `hdiutil attach -imagekey diskimage-class=CRawDiskImage -nobrowse [-readonly] <file>`，
+/// `hdiutil attach -imagekey diskimage-class=CRawDiskImage [-readonly] <file>`，
 /// 由 root 特权助手调用（用户态对 root 属主 FUSE 目录不可读，故必须 root 执行）。
 public final class HdiutilAttacher {
     private let executor: any HdiutilProcessExecuting
@@ -97,7 +103,6 @@ public final class HdiutilAttacher {
         var arguments = [
             "attach",
             "-imagekey", "diskimage-class=CRawDiskImage",
-            "-nobrowse",
         ]
         if readOnly {
             arguments.append("-readonly")
@@ -108,5 +113,62 @@ public final class HdiutilAttacher {
             throw HdiutilAttachError.attachFailed(exitCode: code)
         }
         return HdiutilOutputParser.volumePaths(fromOutput: output)
+    }
+
+    /// detach 由指定 dislocker-file 经 hdiutil attach 挂出的 NTFS 卷：
+    /// `hdiutil info -plist` → 解析出 image-path 匹配镜像的全部 mount-point →
+    /// 逐个 `hdiutil detach <path>`。返回被 detach 的挂载点（按出现顺序）。
+    /// - 无匹配镜像 → 返回 []（幂等）。
+    /// - info/detach 非零退出 → 抛 detachFailed(退出码)。
+    /// - plist 损坏 → 返回 []（幂等不阻断）。
+    public func detachVolumes(forDislockerFile path: String) throws -> [String] {
+        let (code, output) = executor.run(arguments: ["info", "-plist"])
+        guard code == 0 else {
+            throw HdiutilDetachError.detachFailed(exitCode: code)
+        }
+        let mountPoints = Self.mountPoints(fromInfoPlistOutput: output, matchingImagePath: path)
+        for mountPoint in mountPoints {
+            let (detachCode, _) = executor.run(arguments: ["detach", mountPoint])
+            guard detachCode == 0 else {
+                throw HdiutilDetachError.detachFailed(exitCode: detachCode)
+            }
+        }
+        return mountPoints
+    }
+
+    /// 解析 `hdiutil info -plist` 文本：顶层字典含 images 数组（每项含 image-path
+    /// 与 system-entities[{mount-point}]）；数组顶层亦兼容。仅保留 image-path 匹配项
+    /// 的全部 mount-point（按出现顺序）。解析失败 → 空数组。
+    static func mountPoints(fromInfoPlistOutput text: String, matchingImagePath path: String) -> [String] {
+        guard let data = text.data(using: .utf8) else { return [] }
+        let plist: Any
+        do {
+            plist = try PropertyListSerialization.propertyList(from: data, format: nil)
+        } catch {
+            return []
+        }
+        let imageEntries: [[String: Any]]
+        if let dict = plist as? [String: Any] {
+            imageEntries = dict["images"] as? [[String: Any]] ?? []
+        } else if let array = plist as? [[String: Any]] {
+            imageEntries = array
+        } else {
+            imageEntries = []
+        }
+        var points: [String] = []
+        for image in imageEntries {
+            guard let imagePath = image["image-path"] as? String,
+                imagePath == path
+            else { continue }
+            let entities = image["system-entities"] as? [[String: Any]] ?? []
+            for entity in entities {
+                if let mountPoint = entity["mount-point"] as? String,
+                    !mountPoint.isEmpty
+                {
+                    points.append(mountPoint)
+                }
+            }
+        }
+        return points
     }
 }

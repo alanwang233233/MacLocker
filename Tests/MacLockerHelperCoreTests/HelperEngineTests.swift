@@ -583,6 +583,128 @@ struct HelperEngineTests {
         #expect(reply?.mountPoint == nil)
         #expect(reply?.errorMessage?.contains("91") == true)
     }
+
+    // MARK: - unmount 与 NTFS 卷 detach 的顺序
+
+    @Test("unmount：dislocker-file 在盘 → 先 detach NTFS 卷再走 FUSE 卸载（调用时序）")
+    func unmountDetachesNTFSVolumesBeforeFuseUnmount() throws {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let mountPoint = "\(root)/MacLocker-Backup"
+        let order = TestOrderLog()
+        let observer = OrderRecordingObserver(filePresent: true) {
+            order.append("umount \($0)")
+        }
+        let spawner = RecordingSpawner()
+        spawner.onTerminate = { _ in observer.filePresent = false }
+        let plist = hdiutilInfoPlistOutput(images: [
+            (path: "\(mountPoint)/dislocker-file", mountPoints: ["/Volumes/加密盘"]),
+        ])
+        let executor = RoutingHdiutilExecutor { arguments in
+            order.append("hdiutil \(arguments.joined(separator: " "))")
+            if arguments.first == "info" { return (0, plist) }
+            return (0, "")
+        }
+        let registry = MountRegistry()
+        let engine = makeUnmountEngine(
+            mountRoot: root, spawner: spawner, observer: observer,
+            hdiutilExecutor: executor, registry: registry)
+        engine.mount(makeRequest()) { _ in }
+        FileManager.default.createFile(
+            atPath: "\(mountPoint)/dislocker-file", contents: Data())
+
+        var reply: XPCMountResponse?
+        engine.unmount(mountPoint) { reply = $0 }
+
+        #expect(reply?.ok == true)
+        #expect(order.snapshot == [
+            "hdiutil info -plist",
+            "hdiutil detach /Volumes/加密盘",
+            "umount \(mountPoint)",
+        ])
+        #expect(registry.record(at: mountPoint) == nil)
+    }
+
+    @Test("unmount：detach 失败仅记日志，不阻断 FUSE 卸载成功")
+    func unmountDetachFailureDoesNotBlockFuseUnmount() throws {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let mountPoint = "\(root)/MacLocker-Backup"
+        let order = TestOrderLog()
+        let observer = OrderRecordingObserver(filePresent: true) {
+            order.append("umount \($0)")
+        }
+        let spawner = RecordingSpawner()
+        spawner.onTerminate = { _ in observer.filePresent = false }
+        let plist = hdiutilInfoPlistOutput(images: [
+            (path: "\(mountPoint)/dislocker-file", mountPoints: ["/Volumes/加密盘"]),
+        ])
+        let executor = RoutingHdiutilExecutor { arguments in
+            order.append("hdiutil \(arguments.joined(separator: " "))")
+            if arguments.first == "info" { return (0, plist) }
+            return (16, "hdiutil: detach failed - busy")
+        }
+        let registry = MountRegistry()
+        let engine = makeUnmountEngine(
+            mountRoot: root, spawner: spawner, observer: observer,
+            hdiutilExecutor: executor, registry: registry)
+        engine.mount(makeRequest()) { _ in }
+        FileManager.default.createFile(
+            atPath: "\(mountPoint)/dislocker-file", contents: Data())
+
+        var reply: XPCMountResponse?
+        engine.unmount(mountPoint) { reply = $0 }
+
+        #expect(reply?.ok == true)
+        #expect(reply?.errorMessage == nil)
+        #expect(order.snapshot == [
+            "hdiutil info -plist",
+            "hdiutil detach /Volumes/加密盘",
+            "umount \(mountPoint)",
+        ])
+        #expect(registry.record(at: mountPoint) == nil)
+    }
+
+    @Test("unmount：dislocker-file 不在盘 → 不触碰 hdiutil executor（纯 FUSE 场景）")
+    func unmountWithoutDislockerFileSkipsDetach() {
+        let root = makeTempMountRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let mountPoint = "\(root)/MacLocker-Backup"
+        let observer = OrderRecordingObserver(filePresent: true) { _ in }
+        let spawner = RecordingSpawner()
+        spawner.onTerminate = { _ in observer.filePresent = false }
+        let executor = RoutingHdiutilExecutor { _ in (0, "") }
+        let registry = MountRegistry()
+        let engine = makeUnmountEngine(
+            mountRoot: root, spawner: spawner, observer: observer,
+            hdiutilExecutor: executor, registry: registry)
+        engine.mount(makeRequest()) { _ in }
+
+        var reply: XPCMountResponse?
+        engine.unmount(mountPoint) { reply = $0 }
+
+        #expect(reply?.ok == true)
+        #expect(executor.calls.isEmpty)
+        #expect(registry.record(at: mountPoint) == nil)
+    }
+
+    /// 构造注入假 hdiutil executor 的 engine（unmount 顺序测试用；registry 由调用方持有）。
+    private func makeUnmountEngine(
+        mountRoot: String, spawner: ProcessSpawner, observer: MountPointObserving,
+        hdiutilExecutor: HdiutilProcessExecuting, registry: MountRegistry
+    ) -> HelperEngine {
+        let launcher = DislockerLauncher(
+            spawner: spawner, observer: observer,
+            pollInterval: 0.01, readinessTimeout: 1)
+        return HelperEngine(
+            configuration: HelperConfiguration(
+                dislockerPath: "/usr/bin/dislocker", mountRoot: mountRoot,
+                connectionCodeRequirement: "identifier \"com.alanwang.MacLocker\""),
+            sectorReader: StubSectorReader(result: .success(Data())),
+            launcher: launcher,
+            registry: registry,
+            hdiutilExecutor: hdiutilExecutor)
+    }
 }
 
 /// HdiutilProcessExecuting 替身（HelperEngineTests attachNTFS 用）。
@@ -603,4 +725,69 @@ final class FakeHdiutilExecutor: HdiutilProcessExecuting, @unchecked Sendable {
         lock.withLock { _calls.append(arguments) }
         return result
     }
+}
+
+/// 按参数路由返回值的假 executor（detach 序列与时序断言用），记录全部调用。
+final class RoutingHdiutilExecutor: HdiutilProcessExecuting, @unchecked Sendable {
+    private let lock = NSLock()
+    private let handler: ([String]) -> (code: Int32, out: String)
+    private var _calls: [[String]] = []
+
+    var calls: [[String]] {
+        lock.withLock { _calls }
+    }
+
+    init(handler: @escaping ([String]) -> (code: Int32, out: String)) {
+        self.handler = handler
+    }
+
+    func run(arguments: [String]) -> (code: Int32, out: String) {
+        lock.withLock { _calls.append(arguments) }
+        return handler(arguments)
+    }
+}
+
+/// 测试用线程安全时序日志（断言 hdiutil 调用与 FUSE 卸载的先后顺序）。
+final class TestOrderLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String] = []
+
+    func append(_ entry: String) {
+        lock.withLock { entries.append(entry) }
+    }
+
+    var snapshot: [String] {
+        lock.withLock { entries }
+    }
+}
+
+/// 观测器替身：FUSE 卸载调用转入外挂闭包（unmount 时序断言用）。
+final class OrderRecordingObserver: MountPointObserving {
+    var filePresent: Bool
+    private let onUmount: (String) -> Void
+
+    init(filePresent: Bool, onUmount: @escaping (String) -> Void) {
+        self.filePresent = filePresent
+        self.onUmount = onUmount
+    }
+
+    func containsDislockerFile(at mountPoint: String) -> Bool { filePresent }
+
+    func bestEffortUmount(_ mountPoint: String) { onUmount(mountPoint) }
+}
+
+/// 构造 `hdiutil info -plist` 形态的夹具文本：images 数组，每项含
+/// image-path 与 system-entities[{mount-point}]（XML plist，可经 String 往返）。
+func hdiutilInfoPlistOutput(
+    images: [(path: String, mountPoints: [String])]
+) -> String {
+    let imagesArray: [[String: Any]] = images.map { path, mountPoints in
+        [
+            "image-path": path,
+            "system-entities": mountPoints.map { ["mount-point": $0] },
+        ]
+    }
+    let data = try! PropertyListSerialization.data(
+        fromPropertyList: ["images": imagesArray], format: .xml, options: 0)
+    return String(data: data, encoding: .utf8)!
 }
