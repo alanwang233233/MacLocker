@@ -199,7 +199,9 @@ struct PromptedMountTests {
         #expect(script.contains("'-V'"))
         #expect(script.contains("'/dev/disk2s1'"))
         #expect(script.contains("'--'"))
-        #expect(script.hasSuffix("&"))
+        // AppleScript 包装（osascript -e 收到的是合法 AppleScript 字面量）
+        #expect(script.hasPrefix("do shell script \"mkdir -p "))
+        #expect(script.hasSuffix("&\" with administrator privileges"))
     }
 
     @Test("mount 凭据卫生：密码只出现在 DISLOCKER_PASSWORD= 赋值处（普通密码）")
@@ -225,11 +227,15 @@ struct PromptedMountTests {
         _ = await gateway.mount(request: Self.makeRequest(secret: "it's a \"test\""))
 
         let script = shell.scripts[0]
-        let assignment =
-            "DISLOCKER_PASSWORD=\(PromptedGateway.shellQuoted("it's a \"test\""))"
-        #expect(script.contains(assignment))
-        #expect(script.components(separatedBy: assignment).count - 1 == 1)
-        let masked = script.replacingOccurrences(of: assignment, with: "")
+        // 期望赋值经 AppleScript 层转义后的形态（与 appleScriptQuoted 同规则）
+        let password = "it's a \"test\""
+        let assignment = "DISLOCKER_PASSWORD=\(PromptedGateway.shellQuoted(password))"
+        let appleScriptEscaped = assignment
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        #expect(script.contains(appleScriptEscaped))
+        #expect(script.components(separatedBy: appleScriptEscaped).count - 1 == 1)
+        let masked = script.replacingOccurrences(of: appleScriptEscaped, with: "")
         #expect(!masked.contains("it's"))
     }
 
@@ -314,10 +320,10 @@ struct PromptedGatewayLogTests {
         let script = shell.scripts[0]
         #expect(script.contains(">'/Library/Logs/MacLocker/dislocker-disk2s1.log' 2>&1"))
         #expect(!script.contains("/dev/null"))
-        // 凭据卫生与后台化形态维持不变
+        // 凭据卫生与后台化形态维持不变（AppleScript 包装后缀）
         #expect(script.contains("DISLOCKER_PASSWORD='secret-pw'"))
         #expect(script.contains("nohup"))
-        #expect(script.hasSuffix("&"))
+        #expect(script.hasSuffix("&\" with administrator privileges"))
     }
 
     @Test("logDirectory 缺省（nil）：脚本保持旧形态 >/dev/null 2>&1")
